@@ -1,0 +1,42 @@
+# CPU smoke test: confirms the pipeline runs end to end on idrid. Numbers are meaningless.
+run_name: smoke_medsam_idrid
+seed: 0
+output_dir: outputs
+
+data:
+  root: data/raw
+  manifests: data/manifests
+  train: [idrid]
+  val: [idrid]
+  lesions: [MA, HE, EX, SE]
+  image_size: 512
+  augment: true
+  max_train_samples: 8
+  max_val_samples: 4
+  num_workers: 0              # each worker holds decoded full-size JPEGs; 0 keeps the CPU smoke run under ~4 GB
+
+model:
+  arch: vitseg                # plain ViT encoder + shared multi-scale decoder (lesionbench/models/vit_seg.py)
+  encoder: medsam             # SAM ViT-B fine-tuned on medical images; expects [0, 1] input (converted inside)
+  encoder_weights: weights/medsam/pytorch_model.bin   # huggingface.co/wanglab/medsam-vit-base (or medsam_vit_b.pth)
+  params:
+    freeze_encoder: false
+    layer_decay: 0.75
+    grad_checkpointing: true  # needed on the 14 GB CPU box (OOM without it); also for 1024 px on GPU
+
+loss:
+  name: bce_dice
+
+train:
+  epochs: 2
+  batch_size: 1
+  lr: 3.0e-4
+  weight_decay: 1.0e-4
+  encoder_lr_mult: 0.1        # pretrained encoder trains at 0.1 x lr, further decayed per block
+  amp: true                   # ignored on CPU
+  device: auto
+  log_every: 2
+
+evaluate:
+  - dataset: idrid
+    splits: [test]

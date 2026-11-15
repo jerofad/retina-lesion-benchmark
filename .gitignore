@@ -1,0 +1,16 @@
+# Raw data, outputs and model weights stay out of git; manifests are committed.
+data/*
+!data/manifests/
+outputs/
+*.pth
+*.pt
+*.ckpt
+weights/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.ipynb_checkpoints/

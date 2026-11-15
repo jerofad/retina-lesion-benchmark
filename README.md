@@ -1,0 +1,171 @@
+# Retinal Lesion Segmentation Benchmark
+
+A controlled benchmark of deep segmentation models for diabetic-retinopathy lesions (microaneurysms,
+haemorrhages, hard and soft exudates) in colour fundus images, focused on **cross-dataset generalisation**:
+how well models transfer to a new site, why they fail, and how much local annotation fixes it.
+
+The study design is in [docs/EXPERIMENTAL_PLAN.md](docs/EXPERIMENTAL_PLAN.md); dataset access, layouts and
+lesion mapping are in [docs/DATASETS.md](docs/DATASETS.md).
+
+> Status: Phase 2. Data layer, models, training and evaluation are in place and smoke-tested on CPU;
+> full-scale runs are done on a GPU machine (see [Running on a new machine](#running-on-a-new-machine-gpu)).
+
+## Setup
+
+```bash
+conda create -n lesionbench python=3.10 && conda activate lesionbench
+pip install -e ".[dev]"
+pytest
+```
+
+## Data
+
+```bash
+bash scripts/download_datasets.sh data/raw            # IDRiD, DDR, DIARETDB1
+# FGADR, e-ophtha and MAPLES-DR need forms: see data/raw/MANUAL_ACCESS.md
+python scripts/build_manifests.py --data-root data/raw
+python scripts/visualize_samples.py --manifest data/manifests/idrid.csv --data-root data/raw --out outputs/idrid.png
+```
+
+Loading data for training:
+
+```python
+from lesionbench.data import (
+    CORE_LESIONS, FundusPreprocessor, LesionSegmentationDataset, build_train_augmentation, load_records,
+)
+
+records = load_records("data/manifests", ["idrid", "ddr"], splits=["train"])
+dataset = LesionSegmentationDataset(
+    records, data_root="data/raw", lesions=CORE_LESIONS,
+    preprocessor=FundusPreprocessor(size=1024), augmentation=build_train_augmentation(),
+)
+item = dataset[0]  # image [3,S,S], mask [4,S,S], valid [4], fov [1,S,S], sample_id
+```
+
+`valid` marks which lesion channels the sample's dataset actually annotates. Losses and metrics must ignore
+channels where it is False.
+
+## Running on a new machine (GPU)
+
+Code, data and pretrained weights are kept separate. Only the code is in git. Datasets and weights live in
+folders of your choice on the GPU machine, and **no absolute path is hard-coded anywhere**: every path in the
+configs (`data.root`, `data.manifests`, `model.encoder_weights`, `output_dir`) is relative to the directory
+you launch from (the repository root), and you can override any of them on the command line.
+
+### 1. Code and environment
+
+```bash
+git clone <repo-url> lesionbench && cd lesionbench
+conda create -n lesionbench python=3.10 -y && conda activate lesionbench
+# Install the CUDA build of PyTorch that matches the driver first (see pytorch.org), e.g.:
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121
+pip install -e ".[dev]"
+pytest                                   # synthetic data only, no datasets needed
+python -c "import torch; print(torch.cuda.is_available(), torch.cuda.get_device_name(0))"
+```
+
+### 2. Data (outside the repository)
+
+Put the raw datasets in any folder, e.g. `/data/retina` (below: `$DATA`). The folder names directly under it
+must be the ones the dataset adapters expect:
+
+```
+$DATA/
+    IDRiD/idrid/A. Segmentation/...
+    DDR/DDR-dataset/lesion_segmentation/...
+    DiaRetDB1/ddb1_fundusimages/, ddb1_groundtruth/    # after rasterize_diaretdb1.py, see below
+    FGADR/Seg-set/...                                  # rename the extracted archive to FGADR
+```
+
+Either download fresh, or copy the existing `data/raw/` from the old machine (`rsync -a old:.../data/raw/ $DATA/`).
+
+```bash
+export DATA=/data/retina                                  # your choice; not stored anywhere in the code
+bash scripts/download_datasets.sh "$DATA"                 # IDRiD, DDR, DIARETDB1 (FGADR etc.: $DATA/MANUAL_ACCESS.md)
+python scripts/rasterize_diaretdb1.py --dataset-dir "$DATA/DiaRetDB1"
+```
+
+The manifests in `data/manifests/` are committed and store paths **relative to the data root**, so they work
+unchanged on any machine with the layout above. That keeps the train/val/test splits frozen. Rebuild them
+(`python scripts/build_manifests.py --data-root "$DATA"`) only when adding a dataset, and commit the result.
+
+Point the code at the data in one of two ways:
+
+```bash
+# (a) per run, on the command line
+python scripts/train.py configs/smoke/unet_idrid.yaml --set data.root="$DATA"
+
+# (b) once, with a symlink, so the configs' default `data/raw` resolves (data/ is git-ignored)
+ln -s "$DATA" data/raw
+```
+
+### 3. Pretrained weights (outside the repository)
+
+The foundation-model encoders load local files. Put them in any folder (below: `$WEIGHTS`) with this layout:
+
+```
+$WEIGHTS/
+    retfound/RETFound_cfp_weights.pth     # RETFound (gated, Hugging Face)
+    medsam/pytorch_model.bin              # huggingface.co/wanglab/medsam-vit-base
+    flair/model.safetensors               # huggingface.co/jusiro2/FLAIR
+```
+
+The configs refer to them as `weights/...`. Either `ln -s "$WEIGHTS" weights`, or override per run with
+`--set model.encoder_weights="$WEIGHTS/retfound/RETFound_cfp_weights.pth"`. ImageNet encoders (`imagenet`)
+download automatically into the torch/timm cache.
+
+### 4. Train and evaluate
+
+```bash
+# outputs go to <output_dir>/<run_name>/ (default ./outputs; also git-ignored)
+python scripts/train.py configs/smoke/unet_idrid.yaml \
+    --set data.root="$DATA" output_dir=/scratch/lesionbench/outputs \
+          data.image_size=1024 data.max_train_samples=null data.max_val_samples=null \
+          data.num_workers=8 train.epochs=100 train.batch_size=4
+
+python scripts/evaluate.py /scratch/lesionbench/outputs/smoke_unet_idrid/best.pt \
+    --dataset diaretdb1 --splits test --data-root "$DATA"
+```
+
+`train.device: auto` picks the GPU, and AMP is enabled on CUDA. The configs in `configs/smoke/` are CPU
+smoke settings (512 px, 8/4 images, 2 epochs, frozen ViT encoders), so for real runs override them as above or copy them
+to a new `configs/<name>/` folder. For foundation models also set `model.params.freeze_encoder=false`.
+A checkpoint records the data root it was trained with, so pass `--data-root` to `evaluate.py` when you
+evaluate on a different machine.
+
+## Repository layout
+
+```
+lesionbench/data/
+    lesions.py        canonical lesion ontology
+    records.py        SampleRecord: one image + masks, dataset-agnostic
+    sources/          one adapter per raw dataset (the only dataset-specific code)
+    splits.py         deterministic, stratified split assignment
+    manifest.py       CSV manifests (frozen splits, portable relative paths)
+    io.py             image and mask reading
+    preprocess.py     FOV crop, square pad, resize
+    augment.py        training augmentation
+    dataset.py        PyTorch dataset
+lesionbench/models/   model registry: smp CNNs/transformers, ViT segmenter, Swin-UNETR (FM encoders)
+lesionbench/config.py YAML experiment config (dotted --set overrides)
+lesionbench/engine.py training loop, threshold selection, evaluation
+lesionbench/losses.py, metrics.py
+configs/              experiment configs (configs/smoke/: CPU smoke tests)
+scripts/              download, manifest building, visual checks, train.py, evaluate.py
+data/manifests/       committed manifests
+docs/                 experimental plan, dataset documentation
+tests/                unit tests on synthetic dataset layouts
+```
+
+## Adding a dataset
+
+1. Subclass `DatasetSource` in `lesionbench/data/sources/<name>.py`: set `name`, `dirname`, `lesions` and
+   implement `_index`, documenting the expected layout in the docstring.
+2. Register it in `lesionbench/data/sources/__init__.py`.
+3. Add a fake-layout builder to `tests/fake_datasets.py`, plus tests for its split and lesion mapping.
+
+## Origin
+
+Restructured from the retinal vessel benchmark *Benchmarking Retinal Blood Vessel Segmentation Models for
+Cross-Dataset and Cross-Disease Generalization* ([berenslab/Retinal-Vessel-Segmentation-Benchmark](https://github.com/berenslab/Retinal-Vessel-Segmentation-Benchmark));
+the vessel code is available at commit `3140a0a`.

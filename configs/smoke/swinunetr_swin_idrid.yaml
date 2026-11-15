@@ -1,0 +1,39 @@
+# CPU smoke test: confirms the pipeline runs end to end on idrid. Numbers are meaningless.
+run_name: smoke_swinunetr_swin_idrid
+seed: 0
+output_dir: outputs
+
+data:
+  root: data/raw
+  manifests: data/manifests
+  train: [idrid]
+  val: [idrid]
+  lesions: [MA, HE, EX, SE]
+  image_size: 512
+  augment: true
+  max_train_samples: 8
+  max_val_samples: 4
+  num_workers: 2
+
+model:
+  arch: swinunetr             # Swin-UNETR decoder (MONAI 2D port, lesionbench/models/swin_unetr.py)
+  encoder: tu-swin_tiny_patch4_window7_224   # timm ImageNet Swin-T; widths = 2F..16F for F = 48
+  encoder_weights: imagenet
+  params:
+    feature_size: 48
+
+loss:
+  name: bce_dice
+
+train:
+  epochs: 2
+  batch_size: 1
+  lr: 3.0e-4
+  weight_decay: 1.0e-4
+  amp: true                   # ignored on CPU
+  device: auto
+  log_every: 2
+
+evaluate:
+  - dataset: idrid
+    splits: [test]

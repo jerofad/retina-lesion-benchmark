@@ -1,0 +1,37 @@
+# CPU smoke test: confirms the pipeline runs end to end on ddr. Numbers are meaningless.
+run_name: smoke_unet_ddr
+seed: 0
+output_dir: outputs
+
+data:
+  root: data/raw
+  manifests: data/manifests
+  train: [ddr]
+  val: [ddr]
+  lesions: [MA, HE, EX, SE]
+  image_size: 512
+  augment: true
+  max_train_samples: 8
+  max_val_samples: 4
+  num_workers: 2
+
+model:
+  arch: unet
+  encoder: resnet34
+  encoder_weights: imagenet   # imagenet | null (random init) | path/to/encoder.pth
+
+loss:
+  name: bce_dice
+
+train:
+  epochs: 2
+  batch_size: 1
+  lr: 3.0e-4
+  weight_decay: 1.0e-4
+  amp: true                   # ignored on CPU
+  device: auto
+  log_every: 2
+
+evaluate:
+  - dataset: ddr
+    splits: [test]

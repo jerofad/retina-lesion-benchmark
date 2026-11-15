@@ -1,0 +1,42 @@
+# CPU smoke test: confirms the pipeline runs end to end on idrid. Numbers are meaningless.
+run_name: smoke_retfound_idrid
+seed: 0
+output_dir: outputs
+
+data:
+  root: data/raw
+  manifests: data/manifests
+  train: [idrid]
+  val: [idrid]
+  lesions: [MA, HE, EX, SE]
+  image_size: 512
+  augment: true
+  max_train_samples: 8
+  max_val_samples: 4
+  num_workers: 0              # each worker holds decoded full-size JPEGs; 0 keeps the CPU smoke run under ~4 GB
+
+model:
+  arch: vitseg                # plain ViT encoder + shared multi-scale decoder (lesionbench/models/vit_seg.py)
+  encoder: retfound           # ViT-L/16, MAE-pretrained on colour fundus photos (ImageNet-normalised input)
+  encoder_weights: weights/retfound/RETFound_cfp_weights.pth   # original 2023 release (full MAE checkpoint)
+  params:
+    freeze_encoder: true      # CPU smoke only: full ViT-L fine-tuning needs ~5 GB+ for weights/grads/AdamW. Cluster: false
+    layer_decay: 0.75
+    grad_checkpointing: true  # needed on the 14 GB CPU box (OOM without it); also for 1024 px on GPU
+
+loss:
+  name: bce_dice
+
+train:
+  epochs: 2
+  batch_size: 1
+  lr: 3.0e-4
+  weight_decay: 1.0e-4
+  encoder_lr_mult: 0.1        # pretrained encoder trains at 0.1 x lr, further decayed per block
+  amp: true                   # ignored on CPU
+  device: auto
+  log_every: 2
+
+evaluate:
+  - dataset: idrid
+    splits: [test]

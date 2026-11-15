@@ -1,0 +1,37 @@
+# CPU smoke test: confirms the pipeline runs end to end on idrid. Numbers are meaningless.
+run_name: smoke_upernet_swin_idrid
+seed: 0
+output_dir: outputs
+
+data:
+  root: data/raw
+  manifests: data/manifests
+  train: [idrid]
+  val: [idrid]
+  lesions: [MA, HE, EX, SE]
+  image_size: 512
+  augment: true
+  max_train_samples: 8
+  max_val_samples: 4
+  num_workers: 2
+
+model:
+  arch: upernet
+  encoder: tu-swin_tiny_patch4_window7_224   # img_size set from data.image_size
+  encoder_weights: imagenet   # timm ImageNet weights
+
+loss:
+  name: bce_dice
+
+train:
+  epochs: 2
+  batch_size: 2               # UPerNet pyramid pooling needs >1 image per batch for BatchNorm
+  lr: 3.0e-4
+  weight_decay: 1.0e-4
+  amp: true                   # ignored on CPU
+  device: auto
+  log_every: 2
+
+evaluate:
+  - dataset: idrid
+    splits: [test]

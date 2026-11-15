@@ -1,0 +1,40 @@
+# CPU smoke test: confirms the pipeline runs end to end on idrid. Numbers are meaningless.
+run_name: smoke_flair_unet_idrid
+seed: 0
+output_dir: outputs
+
+data:
+  root: data/raw
+  manifests: data/manifests
+  train: [idrid]
+  val: [idrid]
+  lesions: [MA, HE, EX, SE]
+  image_size: 512
+  augment: true
+  max_train_samples: 8
+  max_val_samples: 4
+  num_workers: 2
+
+model:
+  arch: unet
+  encoder: resnet50           # FLAIR image encoder: torchvision ResNet-50 (resnet_v1), trained at 512 px
+  encoder_weights: weights/flair/model.safetensors   # huggingface.co/jusiro2/FLAIR (image + text encoder)
+  params:
+    weights_prefix: vision_model.model.   # take the image encoder only
+    input_norm: unit                      # FLAIR saw [0, 1] intensities (no mean/std normalisation)
+
+loss:
+  name: bce_dice
+
+train:
+  epochs: 2
+  batch_size: 1
+  lr: 3.0e-4
+  weight_decay: 1.0e-4
+  amp: true                   # ignored on CPU
+  device: auto
+  log_every: 2
+
+evaluate:
+  - dataset: idrid
+    splits: [test]
