@@ -52,6 +52,9 @@ class TrainConfig:
     num_threads: int | None = None  # torch CPU threads; None = torch default
     grad_clip: float | None = 1.0
     log_every: int = 10
+    #: Write the resumable ``last.pt`` (model + optimizer state) at most this often, and after the
+    #: last epoch. Optimizer state of a ViT-L is several GB, so not after every short epoch.
+    resume_save_minutes: float = 20.0
 
 
 @dataclass

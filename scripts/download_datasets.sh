@@ -76,7 +76,10 @@ fetch_torrent() {
   have aria2c || { warn "aria2c not installed, cannot fetch torrent $infohash"; return 1; }
   local torrent="$outdir/$infohash.torrent"
   fetch "https://academictorrents.com/download/${infohash}.torrent" "$torrent" || return 1
-  aria2c --dir="$outdir" --seed-time=0 --file-allocation=none \
+  # --bt-stop-timeout: give up after 15 min without progress (e.g. no reachable peers behind a
+  # firewall) instead of waiting forever. Pieces are hash-checked, so a broken web seed cannot
+  # corrupt the payload.
+  aria2c --dir="$outdir" --seed-time=0 --file-allocation=none --bt-stop-timeout=900 \
          --max-connection-per-server=8 --continue=true "$torrent"
 }
 
@@ -138,8 +141,21 @@ download_ddr() {
   local dir="$DATA_ROOT/DDR"; mkdir -p "$dir"
   is_done "$dir" && { ok "DDR already downloaded"; return 0; }
   info "DDR: downloading the official Google Drive folder (~13 GB)"
-  if have gdown && gdown --folder --remaining-ok --continue \
-        "https://drive.google.com/drive/folders/1z6tSFmxW_aNayUqVxx6h6bY4kwGzUTEC" -O "$dir"; then
+  # gdown 5 needs --remaining-ok for folders with >50 files; gdown 6 dropped the flag (and the limit)
+  # but adds per-file retries. Parts land directly in $dir (DDR-dataset.zip.001 ...).
+  local gdown_opts=(--folder --continue)
+  if have gdown; then
+    if gdown --help 2>&1 | grep -q -- '--remaining-ok'; then gdown_opts+=(--remaining-ok); fi
+    if gdown --help 2>&1 | grep -q -- '--retries'; then gdown_opts+=(--retries 5 --timeout 300); fi
+  fi
+  if have gdown && gdown "${gdown_opts[@]}" \
+        "https://drive.google.com/drive/folders/1z6tSFmxW_aNayUqVxx6h6bY4kwGzUTEC" -O "$dir/"; then
+    # gdown >= 6 saves the files under a sub-folder named after the Drive folder (DDR/DDR_dataset/).
+    # Move the parts up, so the archive extracts to DDR/DDR-dataset/: the layout the manifest paths use.
+    local part
+    shopt -s nullglob
+    for part in "$dir"/*/DDR-dataset.zip.[0-9][0-9][0-9]; do mv -n "$part" "$dir/"; done
+    shopt -u nullglob
     join_split_archives "$dir"
     if [[ "$NO_EXTRACT" != "1" ]] && find "$dir" -name '*.z01' | grep -q .; then
       have 7z || { fail "DDR: multi-volume archive needs 7z (apt install p7zip-full)"; return 1; }
@@ -149,17 +165,53 @@ download_ddr() {
     else
       extract_all "$dir"
     fi
-  elif have huggingface-cli; then
+  elif [[ "${DDR_ALLOW_MIRROR:-0}" == "1" ]] && have hf; then
     warn "DDR: Google Drive failed (quota?). Using the UNOFFICIAL mirror ctmedtech/DDR-dataset."
-    warn "     Check it against the official release before using it in a paper."
-    huggingface-cli download ctmedtech/DDR-dataset --repo-type dataset --local-dir "$dir/hf_mirror" || return 1
+    warn "     Verify it: build_manifests.py output must equal the committed data/manifests/ddr.csv."
+    ddr_from_hf_mirror "$dir" || return 1
   else
-    fail "DDR: install gdown (pip install gdown), or download manually:"
+    fail "DDR: Google Drive download failed or gdown is missing (pip install gdown). Options:"
+    fail "     retry later (Drive quotas reset within ~24 h), download manually from"
     fail "     https://drive.google.com/drive/folders/1z6tSFmxW_aNayUqVxx6h6bY4kwGzUTEC"
     fail "     https://pan.baidu.com/s/1560JK2pzxTN9Ny1TcmNasQ  (password: ue0t)"
+    fail "     or set DDR_ALLOW_MIRROR=1 to use the unofficial Hugging Face mirror (needs the 'hf' CLI)."
     return 1
   fi
   mark_done "$dir"
+}
+
+# ddr_from_hf_mirror DIR: fetch the lesion-segmentation subset of the unofficial mirror and move it into
+# the official layout (DDR-dataset/lesion_segmentation/{train,valid,test}/{image,label/<lesion>}), so the
+# DDR adapter and the committed manifest paths work unchanged. Mirror layout:
+#   lesion_segmentation/images/{train,val,test}/<id>.jpg
+#   lesion_segmentation/annotations/{train,val,tet}/{EX,HE,MA,SE}/<id>.tif     ("tet" sic)
+ddr_from_hf_mirror() {
+  local dir="$1" staging="$1/hf_mirror" target="$1/DDR-dataset/lesion_segmentation"
+  hf download ctmedtech/DDR-dataset --repo-type dataset --include "lesion_segmentation/*" \
+     --local-dir "$staging" || return 1
+  local src_split dst_split ann_split lesion
+  for src_split in train val test; do
+    case "$src_split" in
+      train) dst_split=train; ann_split=train ;;
+      val)   dst_split=valid; ann_split=val ;;
+      test)  dst_split=test;  ann_split=tet ;;
+    esac
+    [[ -d "$staging/lesion_segmentation/annotations/$ann_split" ]] || ann_split="$src_split"
+    mkdir -p "$target/$dst_split/image"
+    find "$staging/lesion_segmentation/images/$src_split" -maxdepth 1 -type f -exec mv -t "$target/$dst_split/image" {} +
+    for lesion in EX HE MA SE; do
+      mkdir -p "$target/$dst_split/label/$lesion"
+      find "$staging/lesion_segmentation/annotations/$ann_split/$lesion" -maxdepth 1 -type f \
+           -exec mv -t "$target/$dst_split/label/$lesion" {} +
+    done
+  done
+  # A second 'lesion_segmentation' folder would confuse the adapter, so the staging copy must go, but
+  # only once every data file has been moved (hf's own metadata lives in $staging/.cache).
+  if find "$staging/lesion_segmentation" -type f 2>/dev/null | grep -q .; then
+    fail "DDR: files left in $staging/lesion_segmentation after moving; not deleting it"; return 1
+  fi
+  rm -rf "$staging"
+  info "DDR: mirror moved into $target"
 }
 
 # DIARETDB1 v2.1: direct link from LUT, Academic Torrents as fallback.

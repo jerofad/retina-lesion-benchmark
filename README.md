@@ -133,6 +133,46 @@ to a new `configs/<name>/` folder. For foundation models also set `model.params.
 A checkpoint records the data root it was trained with, so pass `--data-root` to `evaluate.py` when you
 evaluate on a different machine.
 
+## Running the benchmark on the UCT HPC (SLURM)
+
+Everything cluster-specific lives in `slurm/`; paths, accounts and the conda env are set in `slurm/env.sh`
+(data, weights and outputs under `/scratch/$USER/Retina-Lesion-Segmentation/` by default; override any
+`LB_*` variable before sourcing it).
+
+```bash
+bash slurm/setup_env.sh                       # once: conda env, data/raw + weights symlinks, weight caches
+source slurm/env.sh                           # paths + activate the env (every new shell)
+
+# One run by hand (normally done by the feeder below)
+sbatch --job-name=unet__idrid__s0 --output="$LB_LOGS/%x_%j.out" --time=04:00:00 \
+    slurm/train.sbatch configs/benchmark/unet.yaml idrid 0
+
+# The full benchmark: 13 models x {IDRiD, DDR, FGADR} x 3 seeds = 117 runs (runs/benchmark.tsv)
+bash slurm/submit_runs.sh runs/benchmark.tsv --dry-run                      # what would be submitted
+sbatch --output="$LB_LOGS/feeder_%j.out" slurm/feeder.sbatch runs/benchmark.tsv
+
+# Progress and results (tidy CSVs + mean/sd over seeds) in $LB_OUT/results/
+squeue --me
+python scripts/collect_results.py "$LB_OUT" --runlist runs/benchmark.tsv
+```
+
+- **Configs.** `configs/benchmark/<model>.yaml` hold one model each and the shared protocol (1024 px,
+  100 epochs, batch 4, AdamW 3e-4, BCE+Dice). The training set, seed and run name
+  (`<model>__<dataset>__s<seed>`) are set by `slurm/train.sbatch`. Each run is evaluated on the test split of
+  every dataset that is on disk.
+- **Feeder.** The `l40sfree` QoS allows 60 queued jobs per user, fewer than 117. The feeder is a 1-CPU job
+  on `ada` (account `maths`). It keeps up to 50 runs queued, skips runs that are finished or already in the
+  queue, and resubmits a failed or timed-out run up to 3 times in total.
+- **Resume.** A resubmitted run continues from `last.pt` (saved every 20 min). Its config must be unchanged;
+  `scripts/train.py --overwrite` retrains from scratch. A finished run has a `DONE` file and is never
+  retrained by accident.
+- **Provenance.** `env.json` in every run folder records the git commit (and whether the tree was dirty),
+  library versions, GPU and SLURM job of each training session. Commit before submitting.
+- **Late test sets.** `python scripts/evaluate_runs.py "$LB_OUT" --dataset diaretdb1 --splits test`
+  evaluates every finished run on a dataset that arrived after training.
+- **Sizing.** `python scripts/profile_models.py configs/benchmark/*.yaml` gives peak GPU memory and seconds
+  per step at the configured resolution and batch size (all 13 fit on an L40S at 1024 px, batch 4: ≤20 GB).
+
 ## Repository layout
 
 ```

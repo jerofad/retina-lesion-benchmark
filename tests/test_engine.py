@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import json
 
 import pytest
 import torch
@@ -76,3 +77,147 @@ def test_local_encoder_weights_are_loaded(tmp_path):
     model = build_model(ModelConfig("unet", "resnet18", str(tmp_path / "enc.pth")), num_classes=2)
     key = "conv1.weight"
     assert torch.equal(model.encoder.state_dict()[key], source.encoder.state_dict()[key])
+
+
+# ---------------------------------------------------------------------------------------------
+# Resume, finished-run protection, provenance and result metadata
+# ---------------------------------------------------------------------------------------------
+
+
+def _config(fake_run, out, **train):
+    raw = fake_run.to_dict()
+    raw["output_dir"] = str(out)
+    raw["evaluate"] = []
+    raw["data"]["max_train_samples"] = 4
+    raw["train"].update({"epochs": 2, "resume_save_minutes": 0, **train})
+    return config_from_dict(raw)
+
+
+def _history(run_dir):
+    with (run_dir / "history.csv").open() as f:
+        timing = ("seconds", "peak_mem_gb")  # wall-clock dependent
+        return [{k: v for k, v in r.items() if k not in timing} for r in csv.DictReader(f)]
+
+
+def test_resumed_run_matches_uninterrupted_run(fake_run, tmp_path, monkeypatch):
+    import lesionbench.engine as engine
+
+    straight = train(_config(fake_run, tmp_path / "a"))
+
+    # Second run: crash during epoch 2 validation, after last.pt was written for epoch 1.
+    real_inference, calls = engine.run_inference, []
+
+    def crash_on_second_call(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError("simulated node failure")
+        return real_inference(*args, **kwargs)
+
+    monkeypatch.setattr(engine, "run_inference", crash_on_second_call)
+    config = _config(fake_run, tmp_path / "b")
+    with pytest.raises(RuntimeError, match="simulated"):
+        train(config)
+    state = torch.load(config.run_dir / "last.pt", weights_only=False)
+    assert state["epoch"] == 1 and "optimizer" in state and not (config.run_dir / "DONE").exists()
+
+    monkeypatch.setattr(engine, "run_inference", real_inference)
+    resumed = train(config)
+    assert _history(resumed) == _history(straight)
+    a = torch.load(straight / "last.pt", weights_only=False)
+    b = torch.load(resumed / "last.pt", weights_only=False)
+    assert "optimizer" not in a and "optimizer" not in b  # final last.pt is slimmed down
+    for key, value in a["model"].items():
+        assert torch.allclose(value.float(), b["model"][key].float(), atol=1e-6), key
+    sessions = json.loads((resumed / "env.json").read_text())["sessions"]
+    assert [s["start_epoch"] for s in sessions] == [1, 2] and "finished" in sessions[-1]
+    assert "git" in sessions[0] and sessions[0]["torch"] == torch.__version__
+
+
+def test_resume_refuses_a_changed_config(fake_run, tmp_path, monkeypatch):
+    import lesionbench.engine as engine
+
+    config = _config(fake_run, tmp_path)
+    monkeypatch.setattr(engine, "evaluate_checkpoint", lambda *a, **k: [])
+    # Leave a resumable last.pt behind by failing in the final bookkeeping.
+    monkeypatch.setattr(engine, "_update_env_file", _fail_on_finish(engine._update_env_file))
+    with pytest.raises(RuntimeError):
+        train(config)
+    changed = _config(fake_run, tmp_path, lr=1e-2)
+    with pytest.raises(ValueError, match="train.lr"):
+        train(changed)
+    # Paths and loader settings may change between sessions.
+    raw = config.to_dict()
+    raw["data"]["num_workers"] = 0
+    raw["train"]["log_every"] = 3
+    monkeypatch.undo()
+    assert (train(config_from_dict(raw)) / "DONE").is_file()
+
+
+def _fail_on_finish(update):
+    def wrapped(run_dir, session=None, **finished):
+        if finished:
+            raise RuntimeError("fail before DONE")
+        return update(run_dir, session, **finished)
+
+    return wrapped
+
+
+def test_finished_run_is_skipped_unless_overwritten(fake_run, tmp_path):
+    config = _config(fake_run, tmp_path, epochs=1)
+    run_dir = train(config)
+    best_mtime = (run_dir / "best.pt").stat().st_mtime_ns
+    train(config)  # DONE exists: nothing is retrained
+    assert (run_dir / "best.pt").stat().st_mtime_ns == best_mtime
+    train(config, overwrite=True)
+    assert (run_dir / "best.pt").stat().st_mtime_ns != best_mtime
+    assert len(_history(run_dir)) == 1
+
+
+def test_result_rows_identify_the_run(fake_run):
+    run_dir = train(fake_run)
+    done = json.loads((run_dir / "DONE").read_text())
+    assert done["evaluated"] == ["idrid/test"] and done["epochs"] == 2
+    with (run_dir / "eval" / "idrid_test" / "summary.csv").open() as f:
+        row = next(csv.DictReader(f))
+    assert row["encoder_weights"] == "none" and row["image_size"] == "64"
+    assert json.loads(row["model_params"]) == {} and json.loads(row["loss"]) == {"name": "bce_dice"}
+    assert row["train_datasets"] == "idrid" and row["seed"] == "0"
+    assert 1 <= int(row["checkpoint_epoch"]) <= 2
+
+
+# ---------------------------------------------------------------------------------------------
+# Augmentation randomness
+# ---------------------------------------------------------------------------------------------
+
+
+def _augmented_batches(dataset, num_workers, seed, epoch):
+    from lesionbench.engine import _loader, _start_epoch_randomness
+
+    loader = _loader(dataset, batch_size=1, shuffle=False, num_workers=num_workers, seed=seed)
+    _start_epoch_randomness(loader, seed, epoch)
+    return [batch["image"][0] for batch in loader]
+
+
+@pytest.mark.parametrize("num_workers", [0, 2])
+def test_augmentation_is_seeded_per_epoch_and_worker(tmp_path, num_workers):
+    import albumentations as A
+
+    from lesionbench.data import FundusPreprocessor, LesionSegmentationDataset
+
+    raw = tmp_path / "raw"
+    build_idrid(raw)
+    record = get_source("idrid").index(raw)[0]
+    dataset = LesionSegmentationDataset(
+        [record] * 4,  # the same image four times: any difference comes from augmentation alone
+        raw,
+        preprocessor=FundusPreprocessor(size=64),
+        augmentation=A.Compose([A.Affine(rotate=(-180, 180), p=1.0)]),
+    )
+    first = _augmented_batches(dataset, num_workers, seed=0, epoch=1)
+    again = _augmented_batches(dataset, num_workers, seed=0, epoch=1)
+    assert all(torch.equal(x, y) for x, y in zip(first, again, strict=True))  # reproducible
+    # Items differ from each other (with 2 workers, items 0 and 1 come from different workers).
+    assert not torch.equal(first[0], first[1])
+    other_epoch = _augmented_batches(dataset, num_workers, seed=0, epoch=2)
+    other_seed = _augmented_batches(dataset, num_workers, seed=1, epoch=1)
+    assert not torch.equal(first[0], other_epoch[0]) and not torch.equal(first[0], other_seed[0])

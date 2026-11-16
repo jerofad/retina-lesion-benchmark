@@ -1,0 +1,54 @@
+# Benchmark: Swin-UNETR decoder, FLAIR ResNet-50 (fundus image-text pretraining).
+#
+# Dataset-agnostic: slurm/train.sbatch sets data.train, data.val, seed and
+# run_name=<model>__<dataset>__s<seed> (runs/benchmark.tsv lists every run). Everything below the model
+# block is the shared protocol (docs/EXPERIMENTAL_PLAN.md, Phase 2) and identical in all benchmark configs.
+run_name: swinunetr_flair__idrid__s0
+seed: 0
+output_dir: outputs
+
+data:
+  root: data/raw              # symlink to the data root (slurm/setup_env.sh)
+  manifests: data/manifests   # committed, frozen splits
+  train: [idrid]
+  val: [idrid]
+  lesions: [MA, HE, EX, SE]
+  image_size: 1024
+  crop_to_fov: true
+  clahe: false
+  augment: true
+  max_train_samples: null
+  max_val_samples: null
+  num_workers: 7              # slurm/train.sbatch sets SLURM_CPUS_PER_TASK - 1
+
+model:
+  arch: swinunetr
+  encoder: resnet50
+  encoder_weights: weights/flair/model.safetensors
+  params:
+    feature_size: 48
+    weights_prefix: vision_model.model.  # take the image encoder from the image-text checkpoint
+    input_norm: unit                     # FLAIR saw [0, 1] intensities (no mean/std normalisation)
+
+loss:
+  name: bce_dice
+
+train:
+  epochs: 100
+  batch_size: 4
+  lr: 3.0e-4
+  weight_decay: 1.0e-4
+  encoder_lr_mult: 1.0
+  warmup_epochs: 0
+  amp: true
+  device: auto
+  grad_clip: 1.0
+  log_every: 50
+  resume_save_minutes: 20
+
+# Best checkpoint on every test set: in-domain (Phase 3) and cross-dataset (Phase 4) in one pass.
+evaluate:
+  - {dataset: idrid, splits: [test]}
+  - {dataset: ddr, splits: [test]}
+  - {dataset: fgadr, splits: [test]}
+  - {dataset: diaretdb1, splits: [test]}

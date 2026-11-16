@@ -285,13 +285,15 @@ def build_swinunetr(config: ModelConfig, context: BuildContext) -> nn.Module:
     else:
         if own["grad_checkpointing"]:
             raise ValueError("grad_checkpointing is supported for ViT and timm encoders only")
+        # Only a config error when weights are actually loaded: a checkpoint skeleton (pretrained=False)
+        # keeps the training config's weights_prefix but loads no encoder file.
+        if context.pretrained and own["weights_prefix"] is not None and not local_file:
+            raise ValueError("weights_prefix needs encoder_weights to be a local file")
         encoder = smp.encoders.get_encoder(
             config.encoder, in_channels=3, depth=5, weights=None if local_file else weights
         )
         if local_file:
             load_encoder_weights(encoder, Path(weights), own["weights_prefix"])
-        elif own["weights_prefix"] is not None:
-            raise ValueError("weights_prefix needs encoder_weights to be a local file")
         kind, input_norm = "cnn", own["input_norm"] or "imagenet"
 
     model = SwinUNETR(

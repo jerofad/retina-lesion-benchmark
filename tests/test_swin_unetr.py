@@ -98,3 +98,26 @@ def test_invalid_options():
     # Skeleton build for checkpoint loading never touches the weights path.
     model = build_model(ModelConfig("swinunetr", "retfound", "/nonexistent.pth"), 3, SIZE, pretrained=False)
     assert model.kind == "vit"
+
+
+def test_flair_style_checkpoint_rebuilds_without_weights(tmp_path):
+    """evaluate_checkpoint rebuilds the model with pretrained=False from the *training* config, which
+    still carries weights_prefix. That must not raise (it used to, after the whole training run)."""
+    from safetensors.torch import save_file
+
+    cnn = _model("resnet18")
+    weights = tmp_path / "flair.safetensors"
+    save_file(
+        {"vision_model.model." + k: v.clone() for k, v in cnn.encoder.state_dict().items()}, str(weights)
+    )
+    config = ModelConfig(
+        "swinunetr", "resnet18", str(weights), {"weights_prefix": "vision_model.model.", "input_norm": "unit"}
+    )
+    trained = build_model(config, num_classes=3, image_size=SIZE)
+    weights.unlink()  # the skeleton build must not need the file either
+    skeleton = build_model(config, num_classes=3, image_size=SIZE, pretrained=False)
+    skeleton.load_state_dict(trained.state_dict())  # strict: identical architecture
+    assert skeleton.input_norm == "unit"
+    # Asking for a prefix without a local file is still an error when weights are really loaded.
+    with pytest.raises(ValueError, match="weights_prefix needs"):
+        _model("resnet18", "imagenet", weights_prefix="vision_model.model.")

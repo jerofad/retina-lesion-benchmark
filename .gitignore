@@ -5,7 +5,8 @@ outputs/
 *.pth
 *.pt
 *.ckpt
-weights/
+# pretrained weights: a directory or a symlink (slurm/setup_env.sh)
+/weights
 
 # Python
 __pycache__/

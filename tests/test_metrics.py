@@ -60,6 +60,13 @@ def test_best_threshold_is_the_argmax_of_dice():
     assert f1_score(labels, scores >= threshold) == pytest.approx(max(brute))
 
 
+def test_best_threshold_without_lesion_pixels_is_neutral():
+    # Dice is 0 everywhere; the argmax used to return the lowest bin (threshold 0.001).
+    neg = np.random.default_rng(0).integers(0, 50, 100)
+    threshold, dice = best_dice_threshold(np.zeros(100, dtype=np.int64), neg)
+    assert threshold == 0.5 and math.isnan(dice)
+
+
 def test_undefined_metrics_are_nan():
     empty = np.zeros(N_BINS, dtype=int)
     neg = np.ones(N_BINS, dtype=int)

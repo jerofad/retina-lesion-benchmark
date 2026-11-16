@@ -114,8 +114,14 @@ def confusion_at(pos: np.ndarray, neg: np.ndarray, threshold: float) -> Confusio
 
 
 def best_dice_threshold(pos: np.ndarray, neg: np.ndarray) -> tuple[float, float]:
-    """Threshold on the bin grid (excluding 0, i.e. "everything positive") that maximises Dice."""
+    """Threshold on the bin grid (excluding 0, i.e. "everything positive") that maximises Dice.
+
+    Without any lesion pixel Dice is 0 at every threshold, and the argmax would pick the lowest one
+    (almost everything positive); return the neutral 0.5 and NaN instead.
+    """
     n_bins = len(pos)
+    if pos.sum() == 0:
+        return 0.5, math.nan
     tp_desc, fp_desc = _descending_cumulative(pos, neg)
     # Index k (1..n_bins-1) means "bins k..n-1 are positive": tp = tp_desc[n_bins - 1 - k].
     k = np.arange(1, n_bins)
