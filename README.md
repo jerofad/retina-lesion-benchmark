@@ -148,8 +148,9 @@ sbatch --job-name=unet__idrid__s0 --output="$LB_LOGS/%x_%j.out" --time=04:00:00 
     slurm/train.sbatch configs/benchmark/unet.yaml idrid 0
 
 # The full benchmark: 13 models x {IDRiD, DDR, FGADR} x 3 seeds = 117 runs (runs/benchmark.tsv)
-bash slurm/submit_runs.sh runs/benchmark.tsv --dry-run                      # what would be submitted
-sbatch --output="$LB_LOGS/feeder_%j.out" slurm/feeder.sbatch runs/benchmark.tsv
+bash slurm/submit_runs.sh runs/benchmark.tsv --dry-run      # what would be submitted
+bash slurm/submit_runs.sh runs/benchmark.tsv                # fill the queue; it then feeds itself
+nohup bash slurm/submit_runs.sh runs/benchmark.tsv --watch > "$LB_LOGS/watch.log" 2>&1 &   # optional backstop
 
 # Progress and results (tidy CSVs + mean/sd over seeds) in $LB_OUT/results/
 squeue --me
@@ -160,9 +161,13 @@ python scripts/collect_results.py "$LB_OUT" --runlist runs/benchmark.tsv
   100 epochs, batch 4, AdamW 3e-4, BCE+Dice). The training set, seed and run name
   (`<model>__<dataset>__s<seed>`) are set by `slurm/train.sbatch`. Each run is evaluated on the test split of
   every dataset that is on disk.
-- **Feeder.** The `l40sfree` QoS allows 60 queued jobs per user, fewer than 117. The feeder is a 1-CPU job
-  on `ada` (account `maths`). It keeps up to 50 runs queued, skips runs that are finished or already in the
-  queue, and resubmits a failed or timed-out run up to 3 times in total.
+- **Queue.** The `l40sfree` account allows 25 submitted (16 running) jobs per user and 2 days per job, far
+  fewer than 117 runs. `submit_runs.sh` keeps up to 20 runs queued and skips runs that are finished or already
+  queued. Every job it submits runs one more pass when it ends, so each finished run frees its slot for the
+  next one, and a failed run is resubmitted (up to 3 attempts in total). Only a job killed outright, e.g. at its
+  time limit, cannot do this; the next pass from any other job, a `--watch` loop or `slurm/feeder.sbatch`
+  (1 CPU on `ada`; it can wait for days when the `maths` account's 200-CPU group limit is in use) picks it up.
+  A lock directory stops concurrent passes from double-submitting a run, and a duplicate job exits at once.
 - **Resume.** A resubmitted run continues from `last.pt` (saved every 20 min). Its config must be unchanged;
   `scripts/train.py --overwrite` retrains from scratch. A finished run has a `DONE` file and is never
   retrained by accident.

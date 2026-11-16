@@ -22,7 +22,8 @@ export CONDA_BASE="${CONDA_BASE:-/opt/exp_soft/miniconda3-py3.12}"
 # SLURM accounts on the UCT HPC: GPU jobs run under l40sfree, the CPU-only feeder under maths.
 export LB_GPU_PARTITION="${LB_GPU_PARTITION:-l40s}"
 export LB_GPU_ACCOUNT="${LB_GPU_ACCOUNT:-l40sfree}"
-export LB_GPU_QOS="${LB_GPU_QOS:-l40sfree}"   # its per-user limit (60 submitted jobs) caps the feeder
+export LB_GPU_QOS="${LB_GPU_QOS:-l40sfree}"   # jobs counted against the feeder's --cap
+# l40sfree per-user association limits: 25 submitted / 16 running jobs, 2 days wall time per job.
 export LB_CPU_PARTITION="${LB_CPU_PARTITION:-ada}"
 export LB_CPU_ACCOUNT="${LB_CPU_ACCOUNT:-maths}"
 
