@@ -2,7 +2,6 @@ run_name	config	dataset	seed	time
 unet__idrid__s0	configs/benchmark/unet.yaml	idrid	0	04:00:00
 unetplusplus__idrid__s0	configs/benchmark/unetplusplus.yaml	idrid	0	04:00:00
 deeplabv3plus__idrid__s0	configs/benchmark/deeplabv3plus.yaml	idrid	0	04:00:00
-manet__idrid__s0	configs/benchmark/manet.yaml	idrid	0	04:00:00
 fpn__idrid__s0	configs/benchmark/fpn.yaml	idrid	0	04:00:00
 segformer_mitb2__idrid__s0	configs/benchmark/segformer_mitb2.yaml	idrid	0	04:00:00
 upernet_swint__idrid__s0	configs/benchmark/upernet_swint.yaml	idrid	0	04:00:00
@@ -15,7 +14,6 @@ swinunetr_r50_imagenet__idrid__s0	configs/benchmark/swinunetr_r50_imagenet.yaml	
 unet__ddr__s0	configs/benchmark/unet.yaml	ddr	0	12:00:00
 unetplusplus__ddr__s0	configs/benchmark/unetplusplus.yaml	ddr	0	12:00:00
 deeplabv3plus__ddr__s0	configs/benchmark/deeplabv3plus.yaml	ddr	0	12:00:00
-manet__ddr__s0	configs/benchmark/manet.yaml	ddr	0	12:00:00
 fpn__ddr__s0	configs/benchmark/fpn.yaml	ddr	0	12:00:00
 segformer_mitb2__ddr__s0	configs/benchmark/segformer_mitb2.yaml	ddr	0	12:00:00
 upernet_swint__ddr__s0	configs/benchmark/upernet_swint.yaml	ddr	0	12:00:00
@@ -28,7 +26,6 @@ swinunetr_r50_imagenet__ddr__s0	configs/benchmark/swinunetr_r50_imagenet.yaml	dd
 unet__fgadr__s0	configs/benchmark/unet.yaml	fgadr	0	24:00:00
 unetplusplus__fgadr__s0	configs/benchmark/unetplusplus.yaml	fgadr	0	24:00:00
 deeplabv3plus__fgadr__s0	configs/benchmark/deeplabv3plus.yaml	fgadr	0	24:00:00
-manet__fgadr__s0	configs/benchmark/manet.yaml	fgadr	0	24:00:00
 fpn__fgadr__s0	configs/benchmark/fpn.yaml	fgadr	0	24:00:00
 segformer_mitb2__fgadr__s0	configs/benchmark/segformer_mitb2.yaml	fgadr	0	24:00:00
 upernet_swint__fgadr__s0	configs/benchmark/upernet_swint.yaml	fgadr	0	24:00:00
@@ -41,7 +38,6 @@ swinunetr_r50_imagenet__fgadr__s0	configs/benchmark/swinunetr_r50_imagenet.yaml	
 unet__idrid__s1	configs/benchmark/unet.yaml	idrid	1	04:00:00
 unetplusplus__idrid__s1	configs/benchmark/unetplusplus.yaml	idrid	1	04:00:00
 deeplabv3plus__idrid__s1	configs/benchmark/deeplabv3plus.yaml	idrid	1	04:00:00
-manet__idrid__s1	configs/benchmark/manet.yaml	idrid	1	04:00:00
 fpn__idrid__s1	configs/benchmark/fpn.yaml	idrid	1	04:00:00
 segformer_mitb2__idrid__s1	configs/benchmark/segformer_mitb2.yaml	idrid	1	04:00:00
 upernet_swint__idrid__s1	configs/benchmark/upernet_swint.yaml	idrid	1	04:00:00
@@ -54,7 +50,6 @@ swinunetr_r50_imagenet__idrid__s1	configs/benchmark/swinunetr_r50_imagenet.yaml	
 unet__ddr__s1	configs/benchmark/unet.yaml	ddr	1	12:00:00
 unetplusplus__ddr__s1	configs/benchmark/unetplusplus.yaml	ddr	1	12:00:00
 deeplabv3plus__ddr__s1	configs/benchmark/deeplabv3plus.yaml	ddr	1	12:00:00
-manet__ddr__s1	configs/benchmark/manet.yaml	ddr	1	12:00:00
 fpn__ddr__s1	configs/benchmark/fpn.yaml	ddr	1	12:00:00
 segformer_mitb2__ddr__s1	configs/benchmark/segformer_mitb2.yaml	ddr	1	12:00:00
 upernet_swint__ddr__s1	configs/benchmark/upernet_swint.yaml	ddr	1	12:00:00
@@ -67,7 +62,6 @@ swinunetr_r50_imagenet__ddr__s1	configs/benchmark/swinunetr_r50_imagenet.yaml	dd
 unet__fgadr__s1	configs/benchmark/unet.yaml	fgadr	1	24:00:00
 unetplusplus__fgadr__s1	configs/benchmark/unetplusplus.yaml	fgadr	1	24:00:00
 deeplabv3plus__fgadr__s1	configs/benchmark/deeplabv3plus.yaml	fgadr	1	24:00:00
-manet__fgadr__s1	configs/benchmark/manet.yaml	fgadr	1	24:00:00
 fpn__fgadr__s1	configs/benchmark/fpn.yaml	fgadr	1	24:00:00
 segformer_mitb2__fgadr__s1	configs/benchmark/segformer_mitb2.yaml	fgadr	1	24:00:00
 upernet_swint__fgadr__s1	configs/benchmark/upernet_swint.yaml	fgadr	1	24:00:00
@@ -80,7 +74,6 @@ swinunetr_r50_imagenet__fgadr__s1	configs/benchmark/swinunetr_r50_imagenet.yaml	
 unet__idrid__s2	configs/benchmark/unet.yaml	idrid	2	04:00:00
 unetplusplus__idrid__s2	configs/benchmark/unetplusplus.yaml	idrid	2	04:00:00
 deeplabv3plus__idrid__s2	configs/benchmark/deeplabv3plus.yaml	idrid	2	04:00:00
-manet__idrid__s2	configs/benchmark/manet.yaml	idrid	2	04:00:00
 fpn__idrid__s2	configs/benchmark/fpn.yaml	idrid	2	04:00:00
 segformer_mitb2__idrid__s2	configs/benchmark/segformer_mitb2.yaml	idrid	2	04:00:00
 upernet_swint__idrid__s2	configs/benchmark/upernet_swint.yaml	idrid	2	04:00:00
@@ -93,7 +86,6 @@ swinunetr_r50_imagenet__idrid__s2	configs/benchmark/swinunetr_r50_imagenet.yaml	
 unet__ddr__s2	configs/benchmark/unet.yaml	ddr	2	12:00:00
 unetplusplus__ddr__s2	configs/benchmark/unetplusplus.yaml	ddr	2	12:00:00
 deeplabv3plus__ddr__s2	configs/benchmark/deeplabv3plus.yaml	ddr	2	12:00:00
-manet__ddr__s2	configs/benchmark/manet.yaml	ddr	2	12:00:00
 fpn__ddr__s2	configs/benchmark/fpn.yaml	ddr	2	12:00:00
 segformer_mitb2__ddr__s2	configs/benchmark/segformer_mitb2.yaml	ddr	2	12:00:00
 upernet_swint__ddr__s2	configs/benchmark/upernet_swint.yaml	ddr	2	12:00:00
@@ -106,7 +98,6 @@ swinunetr_r50_imagenet__ddr__s2	configs/benchmark/swinunetr_r50_imagenet.yaml	dd
 unet__fgadr__s2	configs/benchmark/unet.yaml	fgadr	2	24:00:00
 unetplusplus__fgadr__s2	configs/benchmark/unetplusplus.yaml	fgadr	2	24:00:00
 deeplabv3plus__fgadr__s2	configs/benchmark/deeplabv3plus.yaml	fgadr	2	24:00:00
-manet__fgadr__s2	configs/benchmark/manet.yaml	fgadr	2	24:00:00
 fpn__fgadr__s2	configs/benchmark/fpn.yaml	fgadr	2	24:00:00
 segformer_mitb2__fgadr__s2	configs/benchmark/segformer_mitb2.yaml	fgadr	2	24:00:00
 upernet_swint__fgadr__s2	configs/benchmark/upernet_swint.yaml	fgadr	2	24:00:00

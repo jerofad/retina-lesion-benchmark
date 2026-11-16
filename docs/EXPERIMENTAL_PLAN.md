@@ -83,7 +83,8 @@ Counts are from the original papers. Phase 1 statistics must confirm them.
 **Owner:** Jerry
 
 - **Models.** All with an ImageNet-pretrained encoder where applicable, multi-label sigmoid head (one channel per lesion):
-  - CNN (segmentation_models_pytorch): U-Net, U-Net++, DeepLabV3+, MA-Net, FPN
+  - CNN (segmentation_models_pytorch): U-Net, U-Net++, DeepLabV3+, FPN. MA-Net was dropped: at 1024 px its
+    position-attention block overflows fp16 under AMP (NaN outputs on DDR and FGADR).
   - Transformer (smp >= 0.6): SegFormer (MiT-B2) and UPerNet + Swin-T (timm ImageNet weights, `img_size` = training
     resolution).
   - **Swin-UNETR** (`arch: swinunetr`): 2D port of MONAI's Swin-UNETR decoder (no MONAI dependency) on a timm

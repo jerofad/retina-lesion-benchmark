@@ -147,7 +147,7 @@ source slurm/env.sh                           # paths + activate the env (every 
 sbatch --job-name=unet__idrid__s0 --output="$LB_LOGS/%x_%j.out" --time=04:00:00 \
     slurm/train.sbatch configs/benchmark/unet.yaml idrid 0
 
-# The full benchmark: 13 models x {IDRiD, DDR, FGADR} x 3 seeds = 117 runs (runs/benchmark.tsv)
+# The full benchmark: 12 models x {IDRiD, DDR, FGADR} x 3 seeds = 108 runs (runs/benchmark.tsv)
 bash slurm/submit_runs.sh runs/benchmark.tsv --dry-run      # what would be submitted
 bash slurm/submit_runs.sh runs/benchmark.tsv                # fill the queue; it then feeds itself
 nohup bash slurm/submit_runs.sh runs/benchmark.tsv --watch > "$LB_LOGS/watch.log" 2>&1 &   # optional backstop
@@ -162,7 +162,7 @@ python scripts/collect_results.py "$LB_OUT" --runlist runs/benchmark.tsv
   (`<model>__<dataset>__s<seed>`) are set by `slurm/train.sbatch`. Each run is evaluated on the test split of
   every dataset that is on disk.
 - **Queue.** The `l40sfree` account allows 25 submitted (16 running) jobs per user and 2 days per job, far
-  fewer than 117 runs. `submit_runs.sh` keeps up to 20 runs queued and skips runs that are finished or already
+  fewer than 108 runs. `submit_runs.sh` keeps up to 20 runs queued and skips runs that are finished or already
   queued. Every job it submits runs one more pass when it ends, so each finished run frees its slot for the
   next one, and a failed run is resubmitted (up to 3 attempts in total). Only a job killed outright, e.g. at its
   time limit, cannot do this; the next pass from any other job, a `--watch` loop or `slurm/feeder.sbatch`
@@ -176,7 +176,7 @@ python scripts/collect_results.py "$LB_OUT" --runlist runs/benchmark.tsv
 - **Late test sets.** `python scripts/evaluate_runs.py "$LB_OUT" --dataset diaretdb1 --splits test`
   evaluates every finished run on a dataset that arrived after training.
 - **Sizing.** `python scripts/profile_models.py configs/benchmark/*.yaml` gives peak GPU memory and seconds
-  per step at the configured resolution and batch size (all 13 fit on an L40S at 1024 px, batch 4: ≤20 GB).
+  per step at the configured resolution and batch size (all 12 fit on an L40S at 1024 px, batch 4: ≤20 GB).
 
 ## Repository layout
 
