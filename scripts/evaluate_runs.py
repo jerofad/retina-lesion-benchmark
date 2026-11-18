@@ -1,33 +1,118 @@
-"""Evaluate every finished run (``DONE`` + ``best.pt``) on a dataset/split it has not been evaluated on yet.
+"""Evaluate every finished run (``DONE`` + ``best.pt``) on the datasets/splits it has no current results for.
 
-Used when a test set arrives after training (e.g. DIARETDB1), or to add a new external test set to all
-runs. Thresholds come from each checkpoint, exactly as in the evaluation at the end of training.
+Uses:
+
+- a test set that arrives after training (e.g. DIARETDB1), or a new external test set for all runs;
+- upgrading results to the current metric version (``lesionbench.metrics.METRIC_VERSION``) with
+  ``--upgrade-metric``: every result folder of an older version is moved out of ``eval/`` (version 1 to
+  ``eval_v1_probbins/``, never deleted), then the requested datasets are evaluated again.
+
+``eval/`` never mixes metric versions: a run whose ``eval/`` still holds older results is refused (and
+reported) unless ``--upgrade-metric`` is given.
+
+Thresholds: a checkpoint written with the current metric version supplies its own, exactly as in the
+evaluation at the end of training. An older checkpoint holds probability thresholds picked on the old grid,
+so thresholds are re-selected once per run on its validation set (as training selects them), cached in
+``eval/val_thresholds.json`` and reused for every test set.
+
 Run it from the repository root (checkpoint configs hold paths relative to it).
 
-Example:
+Examples:
     python scripts/evaluate_runs.py /scratch/$USER/Retina-Lesion-Segmentation/outputs/benchmark \
         --dataset diaretdb1 --splits test
+    python scripts/evaluate_runs.py /scratch/$USER/Retina-Lesion-Segmentation/outputs/benchmark \
+        --dataset idrid ddr fgadr diaretdb1 --splits test --upgrade-metric --runs 'unet__*'
 """
 
 from __future__ import annotations
 
 import argparse
+import csv
 import logging
+import os
 import sys
 from pathlib import Path
 
-from lesionbench.engine import evaluate_checkpoint
+import torch
+
+from lesionbench.data import Lesion
+from lesionbench.engine import (
+    checkpoint_metric_version,
+    evaluate_checkpoint,
+    load_checkpoint,
+    load_thresholds_json,
+    resolve_device,
+    select_validation_thresholds,
+    thresholds_json,
+)
+from lesionbench.metrics import METRIC_VERSION
 
 logger = logging.getLogger("evaluate_runs")
+
+VAL_THRESHOLDS = "val_thresholds.json"
+
+
+def old_results_dir(version: int) -> str:
+    """Where ``--upgrade-metric`` moves result folders of an older metric version (inside the run folder)."""
+    return "eval_v1_probbins" if version == 1 else f"eval_v{version}"
+
+
+def results_version(folder: Path) -> int | None:
+    """Metric version of a result folder (1 when not recorded); None if it has no complete summary.csv."""
+    path = folder / "summary.csv"
+    if not path.is_file() or path.stat().st_size == 0:
+        return None
+    with path.open(newline="") as file:
+        row = next(csv.DictReader(file), None)
+    if row is None:
+        return None
+    return int(row.get("metric_version") or 1)
+
+
+def validation_thresholds(run: Path, best_epoch: int, args: argparse.Namespace) -> dict[Lesion, float]:
+    """Thresholds re-selected on the run's validation set, cached in eval/val_thresholds.json."""
+    path = run / "eval" / VAL_THRESHOLDS
+    if path.is_file():
+        thresholds, info = load_thresholds_json(path)
+        if info.get("metric_version") == METRIC_VERSION and info.get("checkpoint_epoch") == best_epoch:
+            logger.info("%s: thresholds from %s", run.name, path)
+            return thresholds
+        logger.info("%s: %s is stale (%s); selecting again", run.name, path, info)
+    device = resolve_device(args.device or "auto")
+    model, config, _ = load_checkpoint(run / "best.pt", device)
+    thresholds = select_validation_thresholds(model, config, device, num_workers=args.num_workers)
+    del model
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = thresholds_json(
+        thresholds,
+        checkpoint_epoch=best_epoch,
+        source="reselected_on_val",
+        val_datasets=list(config.data.val),
+    )
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text)
+    os.replace(tmp, path)
+    logger.info(
+        "%s: thresholds re-selected on %s: %s", run.name, "+".join(config.data.val),
+        " ".join(f"{k.value}={v:.2f}" for k, v in thresholds.items()),
+    )  # fmt: skip
+    return thresholds
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     parser.add_argument("outputs", type=Path, help="folder holding one sub-folder per run")
-    parser.add_argument("--dataset", required=True)
+    parser.add_argument("--dataset", nargs="+", required=True, help="one or more datasets")
     parser.add_argument("--splits", nargs="+", default=["test"])
     parser.add_argument("--runs", default="*", help="glob on run names, e.g. 'unet__*'")
-    parser.add_argument("--force", action="store_true", help="re-evaluate even if results exist")
+    parser.add_argument("--force", action="store_true", help="re-evaluate even if current results exist")
+    parser.add_argument(
+        "--upgrade-metric",
+        action="store_true",
+        help=f"move results of older metric versions out of eval/, then evaluate (version {METRIC_VERSION})",
+    )
     parser.add_argument("--device", default=None)
     parser.add_argument("--num-workers", type=int, default=None)
     parser.add_argument("--dry-run", action="store_true")
@@ -37,32 +122,69 @@ def main() -> int:
     )
 
     runs = sorted(p for p in args.outputs.glob(args.runs) if (p / "best.pt").is_file())
-    todo, failed = [], []
+    failed, evaluated = [], 0
     for run in runs:
         if not (run / "DONE").is_file():
             logger.info("skip %s: not finished", run.name)
             continue
-        splits = [
-            s
-            for s in args.splits
-            if args.force or not (run / "eval" / f"{args.dataset}_{s}" / "summary.csv").is_file()
-        ]
-        if splits:
-            todo.append((run, splits))
-    logger.info("%d finished runs need %s/%s", len(todo), args.dataset, "+".join(args.splits))
-    for run, splits in todo:
+        eval_dir = run / "eval"
+        old = {}
+        if eval_dir.is_dir():
+            for folder in sorted(p for p in eval_dir.iterdir() if p.is_dir()):
+                version = results_version(folder)
+                if version is not None and version != METRIC_VERSION:
+                    old[folder] = version
+        if old and not args.upgrade_metric:
+            logger.error(
+                "%s: eval/ holds metric version %s results (%s); rerun with --upgrade-metric",
+                run.name, sorted(set(old.values())), " ".join(p.name for p in old),
+            )  # fmt: skip
+            failed.append(run.name)
+            continue
+        todo = {}
+        for dataset in args.dataset:
+            splits = [
+                s
+                for s in args.splits
+                if args.force
+                or results_version(eval_dir / f"{dataset}_{s}") != METRIC_VERSION
+                or eval_dir / f"{dataset}_{s}" in old
+            ]
+            if splits:
+                todo[dataset] = splits
+        if not todo and not old:
+            continue
         if args.dry_run:
-            logger.info("would evaluate %s on %s", run.name, splits)
+            for folder, version in old.items():
+                logger.info("would move %s -> %s", folder, run / old_results_dir(version) / folder.name)
+            logger.info("would evaluate %s on %s", run.name, todo)
             continue
         try:
-            evaluate_checkpoint(
-                run / "best.pt", args.dataset, splits, device=args.device, num_workers=args.num_workers
-            )
+            for folder, version in old.items():
+                target = run / old_results_dir(version) / folder.name
+                if target.exists():
+                    raise FileExistsError(f"{target} exists; not overwriting it with {folder}")
+                target.parent.mkdir(exist_ok=True)
+                folder.rename(target)
+                logger.info("%s: moved %s (metric version %d) -> %s", run.name, folder.name, version, target)
+            checkpoint = torch.load(run / "best.pt", map_location="cpu", weights_only=False, mmap=True)
+            best_epoch, version = checkpoint["epoch"], checkpoint_metric_version(checkpoint)
+            del checkpoint
+            thresholds = None  # current-version checkpoints supply their own
+            if version != METRIC_VERSION and todo:
+                thresholds = validation_thresholds(run, best_epoch, args)
+            for dataset, splits in todo.items():
+                evaluate_checkpoint(
+                    run / "best.pt", dataset, splits, device=args.device, num_workers=args.num_workers,
+                    thresholds=thresholds, threshold_source="reselected_on_val",
+                )  # fmt: skip
+            evaluated += 1
         except Exception:
             logger.exception("evaluating %s failed", run.name)
             failed.append(run.name)
+    logger.info("%d runs evaluated, %d failed", evaluated, len(failed))
     if failed:
-        logger.error("%d runs failed: %s", len(failed), ", ".join(failed))
+        logger.error("failed: %s", ", ".join(failed))
         return 1
     return 0
 

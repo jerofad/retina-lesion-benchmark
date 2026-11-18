@@ -9,6 +9,12 @@ Writes to ``--out`` (default ``<outputs>/results``):
 
 Every row gets a ``model`` column: the run-name prefix before ``__`` (``<model>__<dataset>__s<seed>``).
 
+Only results of one metric version are collected (``--metric-version``, default the current
+``lesionbench.metrics.METRIC_VERSION``), so tables never mix versions. Result folders are read from every
+``eval*`` folder of a run (``eval/`` and e.g. ``eval_v1_probbins/``, where scripts/evaluate_runs.py
+--upgrade-metric moves old results); rows without a ``metric_version`` column are version 1. Tables of an
+older version go to ``<outputs>/results_metric_v<N>`` unless ``--out`` is given.
+
 Example:
     python scripts/collect_results.py /scratch/$USER/Retina-Lesion-Segmentation/outputs/benchmark \
         --runlist runs/benchmark.tsv
@@ -26,6 +32,8 @@ import subprocess
 import sys
 from collections import defaultdict
 from pathlib import Path
+
+from lesionbench.metrics import METRIC_VERSION
 
 METRICS = ("aupr", "dice", "dice_mean_image", "aupr_mean_image", "iou", "sensitivity", "specificity",
            "roc_auc", "image_auroc")  # fmt: skip
@@ -49,6 +57,20 @@ def write_csv(path: Path, rows: list[dict]) -> None:
 
 def model_name(run_name: str) -> str:
     return run_name.split("__")[0]
+
+
+def row_version(row: dict) -> int:
+    """Metric version of a result row; rows written before versions were recorded are version 1."""
+    return int(row.get("metric_version") or 1)
+
+
+def result_folders(run: Path) -> list[Path]:
+    """Every ``<dataset>_<split>`` folder under the run's ``eval*`` folders."""
+    return [
+        folder
+        for parent in sorted(p for p in run.glob("eval*") if p.is_dir())
+        for folder in sorted(p for p in parent.iterdir() if p.is_dir())
+    ]
 
 
 def slurm_states() -> dict[str, str]:
@@ -85,6 +107,11 @@ def run_status(run: Path, slurm: dict[str, str]) -> dict:
     ]
     best = max(scores) if scores else (math.nan, None)
     evaluated = sorted(p.name for p in (run / "eval").glob("*") if (p / "summary.csv").is_file())
+    versions = set()
+    for folder in (run / "eval").glob("*"):
+        rows = read_csv(folder / "summary.csv")
+        if rows:
+            versions.add(row_version(rows[0]))
     return {
         "run_name": run.name,
         "model": model_name(run.name),
@@ -99,6 +126,7 @@ def run_status(run: Path, slurm: dict[str, str]) -> dict:
         else None,
         "peak_mem_gb": max((float(r.get("peak_mem_gb") or "nan") for r in history), default=None),
         "evaluated": " ".join(evaluated),
+        "eval_metric_versions": " ".join(str(v) for v in sorted(versions)),
         "sessions": len(sessions),
         "slurm_jobs": " ".join(s.get("slurm", {}).get("SLURM_JOB_ID", "") for s in sessions).strip(),
         "git_commit": (sessions[-1].get("git") or {}).get("commit", "")[:10] if sessions else "",
@@ -130,8 +158,16 @@ def main() -> int:
         "--runlist", type=Path, default=None, help="TSV with a run_name column (lists runs not started yet)"
     )
     parser.add_argument("--out", type=Path, default=None)
+    parser.add_argument(
+        "--metric-version",
+        type=int,
+        default=METRIC_VERSION,
+        help="collect results of this metric version only",
+    )
     args = parser.parse_args()
-    out = args.out or args.outputs / "results"
+    version = args.metric_version
+    default_out = "results" if version == METRIC_VERSION else f"results_metric_v{version}"
+    out = args.out or args.outputs / default_out
     out.mkdir(parents=True, exist_ok=True)
 
     names = {p.name for p in args.outputs.iterdir() if p.is_dir() and (p / "config.yaml").is_file()}
@@ -141,11 +177,24 @@ def main() -> int:
     slurm = slurm_states()
     status = [run_status(args.outputs / name, slurm) for name in sorted(names)]
 
-    summary, per_image = [], []
+    summary, per_image, other_versions = [], [], defaultdict(set)
     for name in sorted(names):
-        for folder in sorted((args.outputs / name / "eval").glob("*")):
-            summary += [{"model": model_name(name), **r} for r in read_csv(folder / "summary.csv")]
+        for folder in result_folders(args.outputs / name):
+            rows = read_csv(folder / "summary.csv")
+            if not rows:
+                continue
+            if row_version(rows[0]) != version:
+                other_versions[row_version(rows[0])].add(name)
+                continue
+            summary += [{"model": model_name(name), **r} for r in rows]
             per_image += [{"model": model_name(name), **r} for r in read_csv(folder / "per_image.csv")]
+    duplicates = defaultdict(int)
+    for row in summary:
+        duplicates[(row["run_name"], row["eval_dataset"], row["eval_split"], row["lesion"])] += 1
+    clashes = sorted(key for key, n in duplicates.items() if n > 1)
+    if clashes:
+        print(f"ERROR: {len(clashes)} results appear twice in metric version {version}, e.g. {clashes[0]}")
+        return 1
 
     write_csv(out / "runs_status.csv", status)
     if summary:
@@ -160,7 +209,12 @@ def main() -> int:
     for row in status:
         if row["state"] == "incomplete":
             print(f"  incomplete (failed or killed?): {row['run_name']} after {row['epochs_done']} epochs")
-    print(f"{len(summary)} summary rows from {len({r['run_name'] for r in summary})} runs -> {out}")
+    runs_collected = len({r["run_name"] for r in summary})
+    print(f"{len(summary)} summary rows (metric version {version}) from {runs_collected} runs -> {out}")
+    if not summary:
+        print(f"  no metric version {version} results: tables already in {out}, if any, were not updated")
+    for other, runs in sorted(other_versions.items()):
+        print(f"  skipped results of metric version {other} from {len(runs)} runs (--metric-version {other})")
     return 0
 
 

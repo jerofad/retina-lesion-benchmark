@@ -1,4 +1,7 @@
-"""Evaluate a trained checkpoint on any dataset/split (thresholds come from the checkpoint).
+"""Evaluate a trained checkpoint on any dataset/split.
+
+Thresholds come from the checkpoint; for a checkpoint that predates the current metric version they are
+re-selected on its validation set (see lesionbench.engine.evaluate_checkpoint).
 
 Example:
     python scripts/evaluate.py outputs/smoke_unet_idrid/best.pt --dataset diaretdb1 --splits test

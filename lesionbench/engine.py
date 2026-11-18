@@ -9,15 +9,21 @@ Run directory layout (``<output_dir>/<run_name>/``)::
     config.yaml        resolved config
     env.json           provenance of every training session (git commit, versions, GPU, SLURM job)
     train.log          log (appended to when a run is resumed)
-    history.csv        one row per epoch (loss, val AUPR per lesion, lr, time, peak GPU memory)
-    best.pt            best checkpoint (model state, config, thresholds, epoch)
+    history.csv        one row per epoch (loss, val AUPR per lesion, val median max probability per lesion,
+                       lr, time, peak GPU memory)
+    best.pt            best checkpoint (model state, config, logit thresholds, epoch, metric version)
     last.pt            resumable checkpoint (+ optimizer/scheduler/scaler state and history); after the
                        last epoch the optimizer state is dropped
-    thresholds.json    per-lesion thresholds of best.pt
+    thresholds.json    per-lesion thresholds of best.pt (logit and probability)
     eval/<dataset>_<split>/per_image.csv   one row per image x lesion (tidy)
     eval/<dataset>_<split>/summary.csv     one row per lesion
-    eval/<dataset>_<split>/histograms.npz  per-image probability histograms (for bootstrap etc.)
+    eval/<dataset>_<split>/histograms.npz  per-image logit histograms (for bootstrap etc.)
+    eval/val_thresholds.json  thresholds re-selected on validation for a checkpoint that predates the
+                       current metric version (written by scripts/evaluate_runs.py --upgrade-metric)
     DONE               written once training and every evaluation target have finished
+
+Every result file records the metric version (``lesionbench.metrics.METRIC_VERSION``); results of different
+versions are never mixed (a run cannot resume from a ``last.pt`` of another version).
 
 Randomness: model init uses ``config.seed``; shuffling and augmentation of epoch ``e`` are seeded from
 ``(config.seed, e)`` alone, with a different stream per DataLoader worker. A resumed run therefore sees
@@ -36,7 +42,7 @@ import socket
 import subprocess
 import sys
 import time
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
@@ -55,7 +61,7 @@ from lesionbench.data import (
     load_records,
 )
 from lesionbench.losses import build_loss
-from lesionbench.metrics import HistogramStore
+from lesionbench.metrics import METRIC_VERSION, HistogramStore, probability
 from lesionbench.models import build_model, param_groups
 
 logger = logging.getLogger("lesionbench")
@@ -286,6 +292,42 @@ def _check_resumable(saved: dict, current: ExperimentConfig) -> None:
         )
 
 
+def _check_metric_version(state: dict, path: Path) -> None:
+    """A run's checkpoint selection compares val AUPRs across epochs, so they must share one metric."""
+    version = state.get("metric_version", 1)
+    if version != METRIC_VERSION:
+        raise ValueError(
+            f"Cannot resume from {path}: it was written with metric version {version}, this code computes "
+            f"version {METRIC_VERSION}; its validation AUPRs and thresholds are not comparable. "
+            "Use --overwrite to retrain from scratch."
+        )
+
+
+#: A lesion whose median maximum probability, over val images that contain it, is below this is "silent".
+SILENT_PROBABILITY = 1e-3
+
+
+def thresholds_json(thresholds: Mapping[Lesion, float], **info) -> str:
+    """Logit thresholds with their probabilities (thresholds.json, eval/val_thresholds.json)."""
+    return json.dumps(
+        {
+            "metric_version": METRIC_VERSION,
+            **info,
+            "thresholds": {
+                lesion.value: {"logit": t, "probability": probability(t)} for lesion, t in thresholds.items()
+            },
+        },
+        indent=2,
+    )
+
+
+def load_thresholds_json(path: Path | str) -> tuple[dict[Lesion, float], dict]:
+    """Inverse of :func:`thresholds_json`: ``(logit thresholds, the other fields)``."""
+    data = json.loads(Path(path).read_text())
+    thresholds = {Lesion(k): float(v["logit"]) for k, v in data.pop("thresholds").items()}
+    return thresholds, data
+
+
 # ---------------------------------------------------------------------------------------------
 # Inference
 # ---------------------------------------------------------------------------------------------
@@ -300,7 +342,7 @@ def run_inference(
     amp: bool = False,
     loss_fn: nn.Module | None = None,
 ) -> tuple[HistogramStore, float]:
-    """Predict every batch, accumulate metric histograms and (optionally) the mean loss."""
+    """Predict every batch, accumulate logit histograms and (optionally) the mean loss."""
     model.eval()
     store = HistogramStore(lesions)
     total_loss, batches = 0.0, 0
@@ -313,7 +355,7 @@ def run_inference(
         if loss_fn is not None:
             total_loss += float(loss_fn(logits, mask, valid, fov))
             batches += 1
-        store.update(torch.sigmoid(logits), mask, valid, fov, batch["sample_id"])
+        store.update(logits, mask, valid, fov, batch["sample_id"])
     return store, (total_loss / batches if batches else math.nan)
 
 
@@ -340,6 +382,7 @@ def train(config: ExperimentConfig, resume: bool = True, overwrite: bool = False
     if resume and not overwrite and last.is_file():
         state = torch.load(last, map_location="cpu", weights_only=False)
         _check_resumable(state["config"], config)
+        _check_metric_version(state, last)
     else:
         _clear_run(run_dir)
         logger.info("=== run %s: training from scratch ===", config.run_name)
@@ -437,6 +480,7 @@ def train(config: ExperimentConfig, resume: bool = True, overwrite: bool = False
         summary = {row["lesion"]: row for row in store.summary_rows()}
         score = store.mean_aupr()
         thresholds = store.select_thresholds()
+        max_probability = store.median_max_probability()
         elapsed = time.time() - start
 
         row = {
@@ -445,6 +489,7 @@ def train(config: ExperimentConfig, resume: bool = True, overwrite: bool = False
             "val_loss": val_loss,
             "val_mean_aupr": score,
             **{f"val_aupr_{lesion.value}": summary.get(lesion.value, {}).get("aupr", math.nan) for lesion in lesions},
+            **{f"val_maxprob_{lesion.value}": max_probability[lesion] for lesion in lesions},
             "lr": max(group["lr"] for group in optimizer.param_groups),  # base lr (encoder groups are lower)
             "seconds": round(elapsed, 1),
             "peak_mem_gb": round(torch.cuda.max_memory_allocated(device) / 2**30, 2)
@@ -458,19 +503,26 @@ def train(config: ExperimentConfig, resume: bool = True, overwrite: bool = False
             epoch, elapsed, train_loss, val_loss, score,
             " ".join(f"{k[9:]}={v:.3f}" for k, v in row.items() if k.startswith("val_aupr_")),
         )  # fmt: skip
+        silent = {lesion.value: p for lesion, p in max_probability.items() if p < SILENT_PROBABILITY}
+        if silent:
+            logger.warning(
+                "epoch %d: silent on val (median max probability on images with the lesion < %g): %s",
+                epoch, SILENT_PROBABILITY, " ".join(f"{k}={v:.1e}" for k, v in silent.items()),
+            )  # fmt: skip
 
         checkpoint = {
             "model": model.state_dict(),
             "config": config.to_dict(),
             "epoch": epoch,
             "val_mean_aupr": score,
-            "thresholds": {lesion.value: t for lesion, t in thresholds.items()},
+            "thresholds": {lesion.value: t for lesion, t in thresholds.items()},  # logits
+            "metric_version": METRIC_VERSION,
         }
         comparable = score if not math.isnan(score) else -math.inf
         if comparable > best_score or best_epoch == 0:
             best_score, best_epoch = comparable, epoch
             _atomic_save(checkpoint, run_dir / "best.pt")
-            _atomic_write_text(run_dir / "thresholds.json", json.dumps(checkpoint["thresholds"], indent=2))
+            _atomic_write_text(run_dir / "thresholds.json", thresholds_json(thresholds, epoch=epoch))
             logger.info("new best checkpoint (epoch %d, val_mean_aupr %.4f)", epoch, score)
 
         final = epoch == tc.epochs
@@ -503,6 +555,7 @@ def train(config: ExperimentConfig, resume: bool = True, overwrite: bool = False
                 "best_epoch": best_epoch,
                 "best_val_mean_aupr": best_score,
                 "evaluated": [f"{t.dataset}/{split}" for t in config.evaluate for split in t.splits],
+                "metric_version": METRIC_VERSION,
             },
             indent=2,
         ),
@@ -565,6 +618,34 @@ def load_checkpoint(path: Path | str, device: torch.device) -> tuple[nn.Module, 
     return model, config, checkpoint
 
 
+def checkpoint_metric_version(checkpoint: Mapping) -> int:
+    """Metric version a checkpoint's val AUPR and thresholds were computed with (1 if not recorded)."""
+    return int(checkpoint.get("metric_version", 1))
+
+
+def select_validation_thresholds(
+    model: nn.Module,
+    config: ExperimentConfig,
+    device: torch.device,
+    batch_size: int | None = None,
+    num_workers: int | None = None,
+) -> dict[Lesion, float]:
+    """Per-lesion logit thresholds maximising pooled Dice on the run's validation set, as training selects
+    them (same datasets, split, sample limit and AMP setting)."""
+    data = build_dataset(
+        config, config.data.val, ["val"], augment=False, max_samples=config.data.max_val_samples
+    )
+    loader = _loader(
+        data,
+        batch_size or config.train.batch_size,
+        False,
+        config.data.num_workers if num_workers is None else num_workers,
+        config.seed,
+    )
+    store, _ = run_inference(model, loader, config.data.lesion_tuple, device, config.train.amp)
+    return store.select_thresholds()
+
+
 def evaluate_checkpoint(
     checkpoint_path: Path | str,
     dataset: str,
@@ -576,8 +657,15 @@ def evaluate_checkpoint(
     num_workers: int | None = None,
     data_root: str | None = None,
     manifests: str | None = None,
+    thresholds: Mapping[Lesion, float] | None = None,
+    threshold_source: str = "given",
 ) -> list[Path]:
-    """Evaluate a checkpoint on each split of ``dataset``; returns the output folders."""
+    """Evaluate a checkpoint on each split of ``dataset``; returns the output folders.
+
+    Thresholds are logits: ``thresholds`` when given (labelled ``threshold_source`` in the results),
+    otherwise the checkpoint's own. A checkpoint that predates the current metric version holds probability
+    thresholds picked on the old grid; they cannot be used, so they are re-selected on its validation set.
+    """
     checkpoint_path = Path(checkpoint_path)
     torch_device = resolve_device(device or "auto")
     model, config, checkpoint = load_checkpoint(checkpoint_path, torch_device)
@@ -586,7 +674,20 @@ def evaluate_checkpoint(
     if manifests:
         config.data.manifests = manifests
     lesions = config.data.lesion_tuple
-    thresholds = {Lesion(k): v for k, v in checkpoint["thresholds"].items()}
+    if thresholds is not None:
+        thresholds = dict(thresholds)
+    elif checkpoint_metric_version(checkpoint) == METRIC_VERSION:
+        thresholds = {Lesion(k): v for k, v in checkpoint["thresholds"].items()}
+        threshold_source = "checkpoint"
+    else:
+        logger.warning(
+            "%s predates metric version %d: re-selecting its thresholds on validation (%s)",
+            checkpoint_path, METRIC_VERSION, "+".join(config.data.val),
+        )  # fmt: skip
+        thresholds = select_validation_thresholds(model, config, torch_device, batch_size, num_workers)
+        threshold_source = "reselected_on_val"
+    if set(thresholds) != set(lesions):
+        raise ValueError(f"thresholds for {sorted(t.value for t in thresholds)}, model predicts {lesions}")
     out_root = Path(out_dir) if out_dir else checkpoint_path.parent / "eval"
     # Enough to tell any two runs apart without opening their configs (e.g. FLAIR vs ImageNet weights on
     # the same arch/encoder), so result tables can be built from the CSVs alone.
@@ -602,6 +703,9 @@ def evaluate_checkpoint(
         "seed": config.seed,
         "checkpoint_epoch": checkpoint["epoch"],
         "checkpoint_val_mean_aupr": checkpoint["val_mean_aupr"],
+        "checkpoint_metric_version": checkpoint_metric_version(checkpoint),  # of checkpoint_val_mean_aupr
+        "metric_version": METRIC_VERSION,  # of every metric in this row
+        "threshold_source": threshold_source,
         "eval_dataset": dataset,
     }
 
@@ -627,9 +731,10 @@ def evaluate_checkpoint(
         logger.info("eval %s/%s: %d images in %.0fs -> %s", dataset, split, len(store), time.time() - start, folder)
         for r in summary:
             logger.info(
-                "  %-2s aupr %.3f dice %.3f (mean/img %.3f) roc_auc %.3f img_auroc %.3f thr %.3f",
+                "  %-2s aupr %.3f dice %.3f (mean/img %.3f) roc_auc %.3f img_auroc %.3f "
+                "thr %.3g (logit %.2f)",
                 r["lesion"], r["aupr"], r["dice"], r["dice_mean_image"], r["roc_auc"], r["image_auroc"],
-                r["threshold"],
+                r["threshold"], r["threshold_logit"],
             )  # fmt: skip
         written.append(folder)
     return written

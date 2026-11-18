@@ -1,0 +1,104 @@
+"""scripts/evaluate_runs.py --upgrade-metric and scripts/collect_results.py on a tiny trained run."""
+
+from __future__ import annotations
+
+import csv
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+import pytest
+import torch
+
+from fake_datasets import build_idrid
+from lesionbench.config import config_from_dict
+from lesionbench.data import get_source, write_manifest
+from lesionbench.engine import train
+from lesionbench.metrics import METRIC_VERSION
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+
+
+def load_script(name: str):
+    spec = importlib.util.spec_from_file_location(f"script_{name}", SCRIPTS / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def run_script(monkeypatch, name: str, *args: str) -> int:
+    monkeypatch.setattr(sys, "argv", [f"{name}.py", *args])
+    return load_script(name).main()
+
+
+def read(path: Path) -> list[dict]:
+    with path.open(newline="") as file:
+        return list(csv.DictReader(file))
+
+
+@pytest.fixture
+def old_run(tmp_path):
+    """A finished run made to look as if it had been trained and evaluated with metric version 1."""
+    raw = tmp_path / "raw"
+    build_idrid(raw)
+    write_manifest(get_source("idrid").index(raw), tmp_path / "manifests" / "idrid.csv")
+    config = config_from_dict(
+        {
+            "run_name": "tiny__idrid__s0",
+            "output_dir": str(tmp_path / "outputs"),
+            "data": {"root": str(raw), "manifests": str(tmp_path / "manifests"), "train": ["idrid"],
+                     "val": ["idrid"], "image_size": 64, "max_train_samples": 3, "num_workers": 0},
+            "model": {"arch": "unet", "encoder": "resnet18", "encoder_weights": None},
+            "train": {"epochs": 1, "batch_size": 2, "device": "cpu"},
+            "evaluate": [{"dataset": "idrid", "splits": ["test"]}],
+        }
+    )  # fmt: skip
+    run_dir = train(config)
+    best = torch.load(run_dir / "best.pt", weights_only=False)
+    del best["metric_version"]
+    best["thresholds"] = {lesion: 0.5 for lesion in best["thresholds"]}
+    torch.save(best, run_dir / "best.pt")
+    for name in ("summary.csv", "per_image.csv"):  # version 1 files had no metric_version column
+        path = run_dir / "eval" / "idrid_test" / name
+        rows = [{k: v for k, v in r.items() if k != "metric_version"} for r in read(path)]
+        with path.open("w", newline="") as file:
+            writer = csv.DictWriter(file, fieldnames=list(rows[0]))
+            writer.writeheader()
+            writer.writerows(rows)
+    return run_dir
+
+
+def test_upgrade_moves_old_results_and_reevaluates(old_run, monkeypatch):
+    outputs = str(old_run.parent)
+    common = ["--dataset", "idrid", "--splits", "test", "--device", "cpu", "--num-workers", "0"]
+
+    # Without --upgrade-metric a run with version 1 results is refused and left alone.
+    assert run_script(monkeypatch, "evaluate_runs", outputs, *common) == 1
+    assert not (old_run / "eval_v1_probbins").exists()
+
+    assert run_script(monkeypatch, "evaluate_runs", outputs, *common, "--upgrade-metric") == 0
+    moved = old_run / "eval_v1_probbins" / "idrid_test" / "summary.csv"
+    assert moved.is_file() and "metric_version" not in read(moved)[0]
+    rows = read(old_run / "eval" / "idrid_test" / "summary.csv")
+    assert {r["metric_version"] for r in rows} == {str(METRIC_VERSION)}
+    assert {r["threshold_source"] for r in rows} == {"reselected_on_val"}
+    cached = json.loads((old_run / "eval" / "val_thresholds.json").read_text())
+    assert cached["metric_version"] == METRIC_VERSION and cached["source"] == "reselected_on_val"
+    for row in rows:
+        assert float(row["threshold_logit"]) == cached["thresholds"][row["lesion"]]["logit"]
+
+    # A second pass finds nothing to do and changes nothing.
+    stamp = (old_run / "eval" / "idrid_test" / "summary.csv").stat().st_mtime_ns
+    assert run_script(monkeypatch, "evaluate_runs", outputs, *common, "--upgrade-metric") == 0
+    assert (old_run / "eval" / "idrid_test" / "summary.csv").stat().st_mtime_ns == stamp
+
+    # collect_results never pools versions: current by default, older ones on request, into their own folder.
+    assert run_script(monkeypatch, "collect_results", outputs) == 0
+    current = read(old_run.parent / "results" / "summary_all.csv")
+    assert current and {r["metric_version"] for r in current} == {str(METRIC_VERSION)}
+    assert run_script(monkeypatch, "collect_results", outputs, "--metric-version", "1") == 0
+    older = read(old_run.parent / "results_metric_v1" / "summary_all.csv")
+    assert older and all(not r.get("metric_version") for r in older)
+    status = read(old_run.parent / "results" / "runs_status.csv")
+    assert status[0]["eval_metric_versions"] == str(METRIC_VERSION)

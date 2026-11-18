@@ -98,11 +98,13 @@ Counts are from the original papers. Phase 1 statistics must confirm them.
   - From the vessel benchmark: FR-UNet, SA-UNet, W-Net (port from `3140a0a`, generalise to C output channels)
   - nnU-Net: run by us through its own framework, not re-implemented: preprocessed images exported to nnU-Net raw
     format, overlapping lesions as region-based (sigmoid) training, fold 0 = our train/val split, probabilities
-    imported back so the metrics code is identical
+    imported back (as logits, log(p / (1 - p))) so the metrics code is identical
   - DR-specific baselines (DDR paper: DeepLabV3+, HED; FGADR: U-Net) are covered by the above
 - **Losses** (masked by `valid`): BCE, Dice, BCE+Dice, Focal, Tversky / Focal-Tversky (heavy class imbalance:
   lesions are well under 1% of pixels).
-- **Metrics** per lesion, computed inside the FOV, aggregated per image and per dataset:
+- **Metrics** per lesion, computed inside the FOV, aggregated per image and per dataset, from per-image
+  histograms of logits (exact up to 0.01 in logit; metric version 2 — version 1 binned probabilities and lost
+  the ranking of pixels with p < 0.001 or p ≥ 0.999):
   - Primary: **AUPR** and **Dice** (pooled over a dataset and mean per image)
   - Lesion level: **FROC** / instance sensitivity at fixed false positives per image (connected components)
   - Secondary: IoU, sensitivity, specificity, ROC-AUC. Pixel accuracy only to show how misleading it is.

@@ -11,7 +11,8 @@ import torch
 from fake_datasets import build_idrid
 from lesionbench.config import config_from_dict, load_config
 from lesionbench.data import get_source, write_manifest
-from lesionbench.engine import evaluate_checkpoint, train
+from lesionbench.engine import evaluate_checkpoint, load_checkpoint, select_validation_thresholds, train
+from lesionbench.metrics import METRIC_VERSION
 from lesionbench.models import ModelConfig, build_model
 
 
@@ -47,17 +48,58 @@ def test_train_and_evaluate_end_to_end(fake_run):
     with (run_dir / "history.csv").open() as f:
         history = list(csv.DictReader(f))
     assert [int(r["epoch"]) for r in history] == [1, 2]
+    assert all(f"val_maxprob_{lesion}" in history[0] for lesion in ("MA", "HE", "EX", "SE"))
+
+    best = torch.load(run_dir / "best.pt", weights_only=False)
+    assert best["metric_version"] == METRIC_VERSION
+    saved = json.loads((run_dir / "thresholds.json").read_text())
+    assert saved["metric_version"] == METRIC_VERSION and saved["epoch"] == best["epoch"]
+    assert {k: v["logit"] for k, v in saved["thresholds"].items()} == best["thresholds"]
+    assert json.loads((run_dir / "DONE").read_text())["metric_version"] == METRIC_VERSION
 
     eval_dir = run_dir / "eval" / "idrid_test"
     with (eval_dir / "per_image.csv").open() as f:
         rows = list(csv.DictReader(f))
     assert len(rows) == 3 * 4  # 3 fake test images x 4 lesions
     assert {r["eval_split"] for r in rows} == {"test"}
+    assert {r["metric_version"] for r in rows} == {str(METRIC_VERSION)}
+    assert {r["threshold_source"] for r in rows} == {"checkpoint"}
     assert (eval_dir / "summary.csv").is_file() and (eval_dir / "histograms.npz").is_file()
+    with (eval_dir / "summary.csv").open() as f:
+        summary = {r["lesion"]: r for r in csv.DictReader(f)}
+    for lesion, threshold in best["thresholds"].items():
+        assert float(summary[lesion]["threshold_logit"]) == pytest.approx(threshold)
 
     # Re-evaluating a checkpoint into another folder works without the training process.
     out = evaluate_checkpoint(run_dir / "best.pt", "idrid", ["train"], out_dir=run_dir / "other", device="cpu")
     assert (out[0] / "summary.csv").is_file()
+
+
+def test_old_checkpoint_thresholds_are_reselected_on_validation(fake_run, tmp_path):
+    run_dir = train(fake_run)
+    old = torch.load(run_dir / "best.pt", weights_only=False)
+    del old["metric_version"]  # as written before metric version 2
+    old["thresholds"] = {lesion: 0.5 for lesion in old["thresholds"]}  # probabilities on the old grid
+    torch.save(old, tmp_path / "old.pt")
+
+    model, config, _ = load_checkpoint(run_dir / "best.pt", torch.device("cpu"))
+    expected = select_validation_thresholds(model, config, torch.device("cpu"))
+    out = evaluate_checkpoint(tmp_path / "old.pt", "idrid", ["test"], out_dir=tmp_path / "eval", device="cpu")
+    with (out[0] / "summary.csv").open() as f:
+        summary = {r["lesion"]: r for r in csv.DictReader(f)}
+    for lesion, threshold in expected.items():
+        row = summary[lesion.value]
+        assert row["threshold_source"] == "reselected_on_val" and row["checkpoint_metric_version"] == "1"
+        assert float(row["threshold_logit"]) == pytest.approx(threshold)
+
+    # Thresholds passed in are used as they are and labelled with their source.
+    given = {lesion: -1.0 for lesion in expected}
+    out = evaluate_checkpoint(
+        tmp_path / "old.pt", "idrid", ["test"], out_dir=tmp_path / "eval2", device="cpu",
+        thresholds=given, threshold_source="reselected_on_val",
+    )  # fmt: skip
+    with (out[0] / "summary.csv").open() as f:
+        assert {float(r["threshold_logit"]) for r in csv.DictReader(f)} == {-1.0}
 
 
 def test_config_overrides(tmp_path):
@@ -151,6 +193,22 @@ def test_resume_refuses_a_changed_config(fake_run, tmp_path, monkeypatch):
     raw["train"]["log_every"] = 3
     monkeypatch.undo()
     assert (train(config_from_dict(raw)) / "DONE").is_file()
+
+
+def test_resume_refuses_a_last_pt_of_an_older_metric(fake_run, tmp_path, monkeypatch):
+    import lesionbench.engine as engine
+
+    config = _config(fake_run, tmp_path)
+    monkeypatch.setattr(engine, "evaluate_checkpoint", lambda *a, **k: [])
+    monkeypatch.setattr(engine, "_update_env_file", _fail_on_finish(engine._update_env_file))
+    with pytest.raises(RuntimeError):
+        train(config)
+    state = torch.load(config.run_dir / "last.pt", weights_only=False)
+    del state["metric_version"]  # as written before metric version 2
+    torch.save(state, config.run_dir / "last.pt")
+    monkeypatch.undo()
+    with pytest.raises(ValueError, match="metric version 1"):
+        train(config)
 
 
 def _fail_on_finish(update):

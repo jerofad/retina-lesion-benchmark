@@ -175,6 +175,14 @@ python scripts/collect_results.py "$LB_OUT" --runlist runs/benchmark.tsv
   library versions, GPU and SLURM job of each training session. Commit before submitting.
 - **Late test sets.** `python scripts/evaluate_runs.py "$LB_OUT" --dataset diaretdb1 --splits test`
   evaluates every finished run on a dataset that arrived after training.
+- **Metric version.** Metrics are computed from per-image histograms of *logits* (0.01 wide on [-50, 50];
+  `lesionbench/metrics.py`). Version 1 binned *probabilities* into 1000 equal-width bins, which tied every pixel
+  with p < 0.001 (or p ≥ 0.999) and lost its ranking: lesions a model scored near zero got AUPR = prevalence,
+  and AUPR read low elsewhere. Every result file records `metric_version`; `collect_results.py` never pools
+  versions, and a run cannot resume from a `last.pt` of another version. Upgrade finished runs with
+  `python scripts/evaluate_runs.py "$LB_OUT" --dataset idrid ddr fgadr diaretdb1 --splits test --upgrade-metric`
+  (old results move to `eval_v1_probbins/`; thresholds are re-selected on each run's validation set). The
+  checkpoint each run kept was still chosen with the version 1 metric; only retraining changes that.
 - **Sizing.** `python scripts/profile_models.py configs/benchmark/*.yaml` gives peak GPU memory and seconds
   per step at the configured resolution and batch size (all 12 fit on an L40S at 1024 px, batch 4: ≤20 GB).
 
