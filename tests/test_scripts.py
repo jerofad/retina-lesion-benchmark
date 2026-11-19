@@ -137,3 +137,54 @@ def test_final_epoch_results_go_to_their_own_folder(old_run, monkeypatch):
     assert run_script(monkeypatch, "collect_results", outputs, "--metric-version", "1") == 0
     older = read(old_run.parent / "results_metric_v1" / "summary_all.csv")
     assert older and all(r["eval_dataset"] == "idrid" and not r.get("metric_version") for r in older)
+
+
+def write_summary(path: Path, rows: list[dict]) -> None:
+    with path.open("w", newline="") as file:
+        writer = csv.DictWriter(file, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def synthetic_rows(epoch=lambda seed: 100) -> list[dict]:
+    """IDRiD in-domain rows for two models; SegFormer beats U-Net in every column."""
+    rows = []
+    for model, base in (("unet", 0.5), ("segformer_mitb2", 0.6)):
+        for seed in ("0", "1", "2"):
+            for lesion in ("MA", "HE", "EX", "SE"):
+                rows.append({
+                    "model": model, "run_name": f"{model}__idrid__s{seed}", "train_datasets": "idrid",
+                    "eval_dataset": "idrid", "eval_split": "test", "seed": seed, "lesion": lesion,
+                    "n_images": "27", "aupr": base, "iou": base - 0.25, "dice": base - 0.15,
+                    "metric_version": str(METRIC_VERSION), "checkpoint_metric_version": "1",
+                    "checkpoint_epoch": str(epoch(seed)), "threshold_source": "reselected_on_val",
+                })  # fmt: skip
+    return rows
+
+
+def test_latex_tables(tmp_path, monkeypatch):
+    summary, out = tmp_path / "summary_all.csv", tmp_path / "tables.tex"
+    write_summary(summary, synthetic_rows())
+    final = ["--checkpoint", "final", "-o", str(out)]
+    assert run_script(monkeypatch, "make_latex_tables", str(summary), *final) == 0
+    tex = out.read_text()
+    assert "final-epoch weights (epoch 100, no epoch selection)" in tex
+    assert r"\label{tab:results-final-idrid}" in tex
+    assert "results-final-ddr" not in tex  # no DDR results: that table is skipped
+    rows = {line.split(" & ")[0]: line for line in tex.splitlines() if " & " in line}
+    assert rows["SegFormer (MiT-B2)"].count(r"\textbf") == 15
+    assert r"\textbf" not in rows["U-Net (ResNet-34)"]
+
+    assert run_script(monkeypatch, "make_latex_tables", str(summary), "-o", str(out)) == 0
+    tex = out.read_text()
+    assert "highest mean validation AUPR" in tex and "computed with metric version 1" in tex
+    assert r"\label{tab:results-idrid}" in tex
+
+    # Final-epoch rows from different epochs, and a result that appears twice, are refused.
+    write_summary(summary, synthetic_rows(epoch=lambda seed: 99 if seed == "2" else 100))
+    with pytest.raises(SystemExit, match="one shared epoch"):
+        run_script(monkeypatch, "make_latex_tables", str(summary), *final)
+    rows = synthetic_rows()
+    write_summary(summary, rows + rows[:1])
+    with pytest.raises(SystemExit, match="appears twice"):
+        run_script(monkeypatch, "make_latex_tables", str(summary), "-o", str(out))
