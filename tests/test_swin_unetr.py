@@ -6,6 +6,7 @@ import pytest
 import timm
 import torch
 
+from lesionbench.losses import build_loss
 from lesionbench.models import ModelConfig, build_model, param_groups
 from lesionbench.models.swin_unetr import SwinUNETRDecoder
 
@@ -57,6 +58,45 @@ def test_vit_layer_decay_and_frozen_encoder():
     assert not frozen.encoder.training
     grouped = {id(p) for g in param_groups(frozen, lr=1.0, weight_decay=0.0) for p in g["params"]}
     assert grouped.isdisjoint(id(p) for p in frozen.encoder.parameters())
+
+
+@pytest.mark.parametrize(
+    ("encoder", "params", "encoder_lr_mult"),
+    [
+        # as in the frozen MedSAM / RETFound configs: options that only matter for a trainable ViT
+        ("timm:vit_tiny_patch16_224", {"layer_decay": 0.75, "grad_checkpointing": True}, 0.1),
+        ("resnet18", {}, 1.0),  # as in the frozen FLAIR config: a CNN with BatchNorm
+    ],
+)
+def test_frozen_encoder_is_unchanged_by_training(encoder, params, encoder_lr_mult):
+    torch.manual_seed(0)
+    model = _model(encoder, freeze_encoder=True, **params)
+    groups = param_groups(model, lr=1e-2, weight_decay=1e-2, encoder_lr_mult=encoder_lr_mult)
+    in_optimizer = [id(p) for g in groups for p in g["params"]]
+    assert set(in_optimizer).isdisjoint(id(p) for p in model.encoder.parameters())
+    assert sorted(in_optimizer) == sorted(id(p) for p in model.parameters() if p.requires_grad)
+    if model.kind == "vit":
+        assert all(p.requires_grad for p in model.adapter.parameters())
+    encoder_before = {k: v.clone() for k, v in model.encoder.state_dict().items()}
+    trainable_before = {n: p.detach().clone() for n, p in model.named_parameters() if p.requires_grad}
+
+    optimizer = torch.optim.AdamW(groups)
+    loss_fn = build_loss({"name": "bce_dice"})
+    model.train()
+    assert not any(module.training for module in model.encoder.modules())
+    for _ in range(2):
+        target = (torch.rand(2, 3, SIZE, SIZE) > 0.9).float()
+        valid, fov = torch.ones(2, 3, dtype=torch.bool), torch.ones(2, 1, SIZE, SIZE)
+        loss = loss_fn(model(torch.randn(2, 3, SIZE, SIZE)), target, valid, fov)
+        optimizer.zero_grad()
+        loss.backward()
+        optimizer.step()
+
+    assert all(p.grad is None for p in model.encoder.parameters())
+    encoder_after = model.encoder.state_dict()  # weights and BatchNorm running statistics
+    assert all(torch.equal(encoder_after[k], v) for k, v in encoder_before.items())
+    trainable_after = {n: p for n, p in model.named_parameters() if p.requires_grad}
+    assert all(not torch.equal(p, trainable_before[n]) for n, p in trainable_after.items())
 
 
 def test_cnn_encoder_lr_multiplier():
