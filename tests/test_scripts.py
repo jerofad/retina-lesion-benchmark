@@ -50,15 +50,16 @@ def old_run(tmp_path):
             "data": {"root": str(raw), "manifests": str(tmp_path / "manifests"), "train": ["idrid"],
                      "val": ["idrid"], "image_size": 64, "max_train_samples": 3, "num_workers": 0},
             "model": {"arch": "unet", "encoder": "resnet18", "encoder_weights": None},
-            "train": {"epochs": 1, "batch_size": 2, "device": "cpu"},
+            "train": {"epochs": 2, "batch_size": 2, "device": "cpu"},
             "evaluate": [{"dataset": "idrid", "splits": ["test"]}],
         }
     )  # fmt: skip
     run_dir = train(config)
-    best = torch.load(run_dir / "best.pt", weights_only=False)
-    del best["metric_version"]
-    best["thresholds"] = {lesion: 0.5 for lesion in best["thresholds"]}
-    torch.save(best, run_dir / "best.pt")
+    for name in ("best.pt", "last.pt"):
+        checkpoint = torch.load(run_dir / name, weights_only=False)
+        del checkpoint["metric_version"]
+        checkpoint["thresholds"] = {lesion: 0.5 for lesion in checkpoint["thresholds"]}
+        torch.save(checkpoint, run_dir / name)
     for name in ("summary.csv", "per_image.csv"):  # version 1 files had no metric_version column
         path = run_dir / "eval" / "idrid_test" / name
         rows = [{k: v for k, v in r.items() if k != "metric_version"} for r in read(path)]
@@ -102,3 +103,37 @@ def test_upgrade_moves_old_results_and_reevaluates(old_run, monkeypatch):
     assert older and all(not r.get("metric_version") for r in older)
     status = read(old_run.parent / "results" / "runs_status.csv")
     assert status[0]["eval_metric_versions"] == str(METRIC_VERSION)
+
+
+def test_final_epoch_results_go_to_their_own_folder(old_run, monkeypatch):
+    outputs = str(old_run.parent)
+    common = ["--dataset", "idrid", "--splits", "test", "--device", "cpu", "--num-workers", "0"]
+    last = ["--checkpoint", "last.pt"]
+
+    # A folder name collect_results would read together with eval/ is refused, and so is --upgrade-metric.
+    for bad in (["--eval-dir", "eval_last"], ["--eval-dir", "final_epoch", "--upgrade-metric"]):
+        with pytest.raises(SystemExit):
+            run_script(monkeypatch, "evaluate_runs", outputs, *common, *last, *bad)
+
+    # eval/ still holds version 1 results, but that does not concern final_epoch/.
+    assert run_script(monkeypatch, "evaluate_runs", outputs, *common, *last, "--eval-dir", "final_epoch") == 0
+    final_epoch = torch.load(old_run / "last.pt", weights_only=False)["epoch"]
+    assert final_epoch == 2
+    rows = read(old_run / "final_epoch" / "idrid_test" / "summary.csv")
+    assert {r["checkpoint_epoch"] for r in rows} == {str(final_epoch)}
+    assert {r["threshold_source"] for r in rows} == {"reselected_on_val"}
+    assert {r["metric_version"] for r in rows} == {str(METRIC_VERSION)}
+    cached = json.loads((old_run / "final_epoch" / "val_thresholds.json").read_text())
+    assert cached["checkpoint"] == "last.pt" and cached["checkpoint_epoch"] == final_epoch
+    for row in rows:
+        assert float(row["threshold_logit"]) == cached["thresholds"][row["lesion"]]["logit"]
+    assert not (old_run / "eval_v1_probbins").exists()
+    assert not (old_run / "eval" / "val_thresholds.json").exists()
+
+    # Collected into their own tables; the default collection (eval* folders) does not see them.
+    assert run_script(monkeypatch, "collect_results", outputs, "--eval-dir", "final_epoch") == 0
+    collected = read(old_run.parent / "results_final_epoch" / "summary_all.csv")
+    assert collected and {r["checkpoint_epoch"] for r in collected} == {str(final_epoch)}
+    assert run_script(monkeypatch, "collect_results", outputs, "--metric-version", "1") == 0
+    older = read(old_run.parent / "results_metric_v1" / "summary_all.csv")
+    assert older and all(r["eval_dataset"] == "idrid" and not r.get("metric_version") for r in older)

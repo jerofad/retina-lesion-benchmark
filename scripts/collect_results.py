@@ -15,6 +15,9 @@ Only results of one metric version are collected (``--metric-version``, default 
 --upgrade-metric moves old results); rows without a ``metric_version`` column are version 1. Tables of an
 older version go to ``<outputs>/results_metric_v<N>`` unless ``--out`` is given.
 
+``--eval-dir NAME`` collects only ``<run>/NAME/`` instead, e.g. the final-epoch results written by
+``evaluate_runs.py --checkpoint last.pt --eval-dir final_epoch``; its tables go to ``<outputs>/results_NAME``.
+
 Example:
     python scripts/collect_results.py /scratch/$USER/Retina-Lesion-Segmentation/outputs/benchmark \
         --runlist runs/benchmark.tsv
@@ -64,11 +67,13 @@ def row_version(row: dict) -> int:
     return int(row.get("metric_version") or 1)
 
 
-def result_folders(run: Path) -> list[Path]:
-    """Every ``<dataset>_<split>`` folder under the run's ``eval*`` folders."""
+def result_folders(run: Path, eval_dir: str | None = None) -> list[Path]:
+    """Every ``<dataset>_<split>`` folder under the run's ``eval*`` folders, or under ``eval_dir`` only."""
+    parents = [run / eval_dir] if eval_dir else sorted(run.glob("eval*"))
     return [
         folder
-        for parent in sorted(p for p in run.glob("eval*") if p.is_dir())
+        for parent in parents
+        if parent.is_dir()
         for folder in sorted(p for p in parent.iterdir() if p.is_dir())
     ]
 
@@ -164,9 +169,14 @@ def main() -> int:
         default=METRIC_VERSION,
         help="collect results of this metric version only",
     )
+    parser.add_argument(
+        "--eval-dir", default=None, help="collect only <run>/EVAL_DIR/ (e.g. final_epoch) instead of eval*"
+    )
     args = parser.parse_args()
     version = args.metric_version
-    default_out = "results" if version == METRIC_VERSION else f"results_metric_v{version}"
+    default_out = "results" if not args.eval_dir else f"results_{args.eval_dir.replace('/', '_')}"
+    if version != METRIC_VERSION:
+        default_out += f"_metric_v{version}"
     out = args.out or args.outputs / default_out
     out.mkdir(parents=True, exist_ok=True)
 
@@ -179,7 +189,7 @@ def main() -> int:
 
     summary, per_image, other_versions = [], [], defaultdict(set)
     for name in sorted(names):
-        for folder in result_folders(args.outputs / name):
+        for folder in result_folders(args.outputs / name, args.eval_dir):
             rows = read_csv(folder / "summary.csv")
             if not rows:
                 continue
