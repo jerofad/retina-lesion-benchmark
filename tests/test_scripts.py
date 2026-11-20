@@ -188,3 +188,57 @@ def test_latex_tables(tmp_path, monkeypatch):
     write_summary(summary, rows + rows[:1])
     with pytest.raises(SystemExit, match="appears twice"):
         run_script(monkeypatch, "make_latex_tables", str(summary), "-o", str(out))
+
+
+def ablation_rows(model: str, in_domain: float, cross: float, seeds=("0", "1", "2")) -> list[dict]:
+    """Every training x test set pair; AUPR in_domain on the own test set, cross on the other test sets
+    (DIARETDB1 +0.09, so its share of the cross-dataset mean shows), +0.01 per seed."""
+    shared = {
+        "eval_split": "test", "n_images": "27", "iou": 0.1, "dice": 0.2, "threshold_source": "checkpoint",
+        "metric_version": str(METRIC_VERSION), "checkpoint_metric_version": "2", "checkpoint_epoch": "100",
+    }  # fmt: skip
+    rows = []
+    for seed in seeds:
+        for trained_on in ("idrid", "ddr", "fgadr"):
+            for test in ("idrid", "ddr", "fgadr", "diaretdb1"):
+                other = cross + 0.09 * (test == "diaretdb1")
+                aupr = 0.01 * int(seed) + (in_domain if test == trained_on else other)
+                run = {"model": model, "run_name": f"{model}__{trained_on}__s{seed}", "seed": seed}
+                run |= {"train_datasets": trained_on, "eval_dataset": test, "aupr": aupr}
+                rows += [{**shared, **run, "lesion": lesion} for lesion in ("MA", "HE", "EX", "SE")]
+    return rows
+
+
+def test_encoder_ablation_table(tmp_path, monkeypatch, capsys):
+    full, frozen, out = tmp_path / "full.csv", tmp_path / "frozen.csv", tmp_path / "ablation.tex"
+    # Fine-tuned FLAIR wins in-domain, frozen FLAIR cross-dataset; other models in the files are ignored.
+    write_summary(full, ablation_rows("swinunetr_flair", 0.5, 0.2) + synthetic_rows())
+    write_summary(frozen, ablation_rows("swinunetr_flair_frozen", 0.4, 0.3))
+    table = ["--table", "encoder-ablation", "--checkpoint", "final", "-o", str(out)]
+    assert run_script(monkeypatch, "make_latex_tables", str(full), str(frozen), *table) == 0
+    assert "no results for swinunetr_retfound_baselr: row skipped" in capsys.readouterr().out
+    tex = out.read_text()
+    assert r"\label{tab:encoder-ablation-final}" in tex and "epoch 100, no epoch selection" in tex
+    assert "MedSAM" not in tex and "RETFound" not in tex and r"\dagger" not in tex
+    rows = [line for line in tex.splitlines() if "scriptsize$\\pm$0" in line]
+    sd = r"{\scriptsize$\pm$0.010}"
+    # in-domain 0.5 + 0.01 x seed; cross-dataset: 6 pairs at 0.2, 3 at 0.29 (DIARETDB1) -> 0.23 + 0.01 x seed
+    assert rows == [
+        r"FLAIR ResNet-50 & fine-tuned (base rate) & 58.8 & " + " & ".join([rf"\textbf{{0.510}}{sd}"] * 3)
+        + rf" & 0.240{sd} \\",
+        r" & frozen & 35.3 & " + " & ".join([f"0.410{sd}"] * 3) + rf" & \textbf{{0.340}}{sd} \\",
+    ]  # fmt: skip
+
+    # Fewer seeds are marked; incomplete runs, results that appear twice and no ablation runs are refused.
+    write_summary(frozen, ablation_rows("swinunetr_flair_frozen", 0.4, 0.3, seeds=("0", "1")))
+    assert run_script(monkeypatch, "make_latex_tables", str(full), str(frozen), *table) == 0
+    assert r"frozen$^\dagger$ (2) & 35.3" in out.read_text()
+    rows = ablation_rows("swinunetr_flair_frozen", 0.4, 0.3)
+    write_summary(frozen, [r for r in rows if not (r["seed"] == "2" and r["eval_dataset"] == "diaretdb1")])
+    with pytest.raises(SystemExit, match="seed 2: incomplete diaretdb1 results"):
+        run_script(monkeypatch, "make_latex_tables", str(full), str(frozen), *table)
+    with pytest.raises(SystemExit, match="appears twice"):
+        run_script(monkeypatch, "make_latex_tables", str(full), str(full), *table)
+    write_summary(full, synthetic_rows())
+    with pytest.raises(SystemExit, match="no results for any model"):
+        run_script(monkeypatch, "make_latex_tables", str(full), *table)
