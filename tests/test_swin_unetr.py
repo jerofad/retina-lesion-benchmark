@@ -99,6 +99,23 @@ def test_frozen_encoder_is_unchanged_by_training(encoder, params, encoder_lr_mul
     assert all(not torch.equal(p, trainable_before[n]) for n, p in trainable_after.items())
 
 
+def test_vit_without_layer_decay_trains_the_encoder_at_the_base_rate():
+    """RETFound base-rate config (layer_decay null, encoder_lr_mult 1.0) vs the benchmark (0.75, 0.1)."""
+
+    def encoder_lrs(model, encoder_lr_mult):
+        groups = param_groups(model, lr=3e-4, weight_decay=1e-4, encoder_lr_mult=encoder_lr_mult)
+        ids = [id(p) for g in groups for p in g["params"]]
+        assert len(ids) == len(set(ids)) == len(list(model.parameters()))
+        lr_of = {id(p): g["lr"] for g in groups for p in g["params"]}
+        return {lr_of[id(p)] for p in model.encoder.parameters()}
+
+    base_rate = _model("timm:vit_tiny_patch16_224", grad_checkpointing=True)
+    assert encoder_lrs(base_rate, 1.0) == {3e-4}
+    benchmark = _model("timm:vit_tiny_patch16_224", layer_decay=0.75, grad_checkpointing=True)
+    lrs = encoder_lrs(benchmark, 0.1)
+    assert min(lrs) == pytest.approx(3e-5 * 0.75**13) and max(lrs) == pytest.approx(3e-5)  # depth 12
+
+
 def test_cnn_encoder_lr_multiplier():
     model = _model("resnet18")
     groups = param_groups(model, lr=1.0, weight_decay=0.0, encoder_lr_mult=0.1)

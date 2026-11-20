@@ -1,0 +1,10 @@
+run_name	config	dataset	seed	time
+swinunetr_retfound_baselr__idrid__s0	configs/retfound_baselr/swinunetr_retfound_baselr.yaml	idrid	0	04:00:00
+swinunetr_retfound_baselr__ddr__s0	configs/retfound_baselr/swinunetr_retfound_baselr.yaml	ddr	0	12:00:00
+swinunetr_retfound_baselr__fgadr__s0	configs/retfound_baselr/swinunetr_retfound_baselr.yaml	fgadr	0	24:00:00
+swinunetr_retfound_baselr__idrid__s1	configs/retfound_baselr/swinunetr_retfound_baselr.yaml	idrid	1	04:00:00
+swinunetr_retfound_baselr__ddr__s1	configs/retfound_baselr/swinunetr_retfound_baselr.yaml	ddr	1	12:00:00
+swinunetr_retfound_baselr__fgadr__s1	configs/retfound_baselr/swinunetr_retfound_baselr.yaml	fgadr	1	24:00:00
+swinunetr_retfound_baselr__idrid__s2	configs/retfound_baselr/swinunetr_retfound_baselr.yaml	idrid	2	04:00:00
+swinunetr_retfound_baselr__ddr__s2	configs/retfound_baselr/swinunetr_retfound_baselr.yaml	ddr	2	12:00:00
+swinunetr_retfound_baselr__fgadr__s2	configs/retfound_baselr/swinunetr_retfound_baselr.yaml	fgadr	2	24:00:00
