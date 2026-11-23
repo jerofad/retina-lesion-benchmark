@@ -83,8 +83,11 @@ Counts are from the original papers. Phase 1 statistics must confirm them.
 **Owner:** Jerry
 
 - **Models.** All with an ImageNet-pretrained encoder where applicable, multi-label sigmoid head (one channel per lesion):
-  - CNN (segmentation_models_pytorch): U-Net, U-Net++, DeepLabV3+, FPN. MA-Net was dropped: at 1024 px its
-    position-attention block overflows fp16 under AMP (NaN outputs on DDR and FGADR).
+  - CNN (segmentation_models_pytorch): U-Net, U-Net++, DeepLabV3+, FPN, all with an ImageNet ResNet-50 encoder
+    (the same smp weights as the Swin-UNETR ResNet-50 control). They used ResNet-34 until 2026-11-23 and were
+    retrained with ResNet-50 so every ResNet in the benchmark is the same backbone; the ResNet-34 runs are kept
+    in `outputs/dropped_resnet34/`. MA-Net was dropped: at 1024 px its position-attention block overflows fp16
+    under AMP (NaN outputs on DDR and FGADR).
   - Transformer (smp >= 0.6): SegFormer (MiT-B2) and UPerNet + Swin-T (timm ImageNet weights, `img_size` = training
     resolution).
   - **Swin-UNETR** (`arch: swinunetr`): 2D port of MONAI's Swin-UNETR decoder (no MONAI dependency) on a timm
@@ -111,6 +114,9 @@ Counts are from the original papers. Phase 1 statistics must confirm them.
   - Image level: lesion present / absent AUROC (screening view)
 - **Training protocol:** fixed epoch budget, AdamW + cosine schedule, AMP, checkpoint chosen by mean
   validation AUPR over core lesions, threshold chosen on validation (per lesion) and frozen for testing.
+  One exception to AMP: Swin-UNETR Swin-T on DDR, seed 2, overflowed fp16 (NaN loss at epoch 30, and again at
+  epoch 34 when resumed from epoch 20), so it was retrained from scratch in fp32 (`train.amp=false`) on
+  2026-11-23; the fp16 attempt is kept in `outputs/dropped_fp16_nan/`.
 - **Infrastructure:** YAML configs (one per dataset x model), experiment runner, results saved as tidy CSV
   (one row per image x lesion x run) so every later analysis reads the same files.
 

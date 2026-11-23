@@ -1,4 +1,4 @@
-# Benchmark: U-Net, ImageNet ResNet-34.
+# Benchmark: U-Net, ImageNet ResNet-50.
 #
 # Dataset-agnostic: slurm/train.sbatch sets data.train, data.val, seed and
 # run_name=<model>__<dataset>__s<seed> (runs/benchmark.tsv lists every run). Everything below the model
@@ -23,7 +23,7 @@ data:
 
 model:
   arch: unet
-  encoder: resnet34
+  encoder: resnet50
   encoder_weights: imagenet
   params: {}
 

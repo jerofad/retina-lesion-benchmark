@@ -173,7 +173,7 @@ def test_latex_tables(tmp_path, monkeypatch):
     assert "results-final-ddr" not in tex  # no DDR results: that table is skipped
     rows = {line.split(" & ")[0]: line for line in tex.splitlines() if " & " in line}
     assert rows["SegFormer (MiT-B2)"].count(r"\textbf") == 15
-    assert r"\textbf" not in rows["U-Net (ResNet-34)"]
+    assert r"\textbf" not in rows["U-Net (ResNet-50)"]
 
     assert run_script(monkeypatch, "make_latex_tables", str(summary), "-o", str(out)) == 0
     tex = out.read_text()

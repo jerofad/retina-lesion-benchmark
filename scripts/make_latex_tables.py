@@ -46,10 +46,10 @@ from lesionbench.metrics import METRIC_VERSION
 #: (run-name prefix, label) in table order; a rule separates the groups.
 MODEL_GROUPS = [
     [
-        ("unet", "U-Net (ResNet-34)"),
-        ("unetplusplus", "U-Net++ (ResNet-34)"),
-        ("deeplabv3plus", "DeepLabV3+ (ResNet-34)"),
-        ("fpn", "FPN (ResNet-34)"),
+        ("unet", "U-Net (ResNet-50)"),
+        ("unetplusplus", "U-Net++ (ResNet-50)"),
+        ("deeplabv3plus", "DeepLabV3+ (ResNet-50)"),
+        ("fpn", "FPN (ResNet-50)"),
     ],
     [
         ("segformer_mitb2", "SegFormer (MiT-B2)"),

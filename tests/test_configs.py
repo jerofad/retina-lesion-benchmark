@@ -11,6 +11,7 @@ import pytest
 from lesionbench.config import load_config
 
 REPO = Path(__file__).resolve().parents[1]
+BENCHMARK = sorted((REPO / "configs" / "benchmark").glob("*.yaml"))
 FROZEN = sorted((REPO / "configs" / "frozen_encoder").glob("*_frozen.yaml"))
 BASELR = REPO / "configs" / "retfound_baselr" / "swinunetr_retfound_baselr.yaml"
 
@@ -37,6 +38,23 @@ def _assert_mirrors_benchmark(
         assert row["time"] == original["time"]
     assert {(Path(r["config"]).stem, r["dataset"], r["seed"]) for r in runs} == {
         (p.stem, dataset, seed) for p in configs for dataset in ("idrid", "ddr", "fgadr") for seed in "012"
+    }
+
+
+def test_every_benchmark_resnet_is_resnet50():
+    """One ResNet backbone in the benchmark: the CNNs and both Swin-UNETR ResNet encoders are ResNet-50."""
+    resnets = {}
+    for path in BENCHMARK:
+        model = load_config(path).model
+        if model.encoder.startswith("resnet"):
+            resnets[path.stem] = (model.encoder, model.encoder_weights)
+    assert resnets == {
+        "unet": ("resnet50", "imagenet"),
+        "unetplusplus": ("resnet50", "imagenet"),
+        "deeplabv3plus": ("resnet50", "imagenet"),
+        "fpn": ("resnet50", "imagenet"),
+        "swinunetr_r50_imagenet": ("resnet50", "imagenet"),
+        "swinunetr_flair": ("resnet50", "weights/flair/model.safetensors"),
     }
 
 
