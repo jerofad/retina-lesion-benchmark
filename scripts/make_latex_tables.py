@@ -13,6 +13,20 @@ other test set, DIARETDB1 included), each as mean and standard deviation over se
 encoder and column is bold. Rows without runs are skipped (with a note), so the table can be made before
 every ablation has run; a run without every test result is an error.
 
+``--table ood``: per-lesion AUPR / IoU / Dice and their lesion mean on each external test set no model was
+trained on (``OOD_DATASETS``: e-ophtha, which annotates EX and MA only, and DIARETDB1); rows are training
+set x model. ``--table summary``: every metric of the evaluator except pixel accuracy (``SUMMARY_METRICS``),
+averaged over the test set's lesions, in-domain and on each external test set; a lesion whose metric is
+undefined (image AUROC when every test image contains the lesion) is left out of the mean and the cell is
+marked with a dagger. ``--table all``: the in-domain tables, the in-domain summary, ``ood`` and the external
+summaries in one document. In these tables the best mean is bold per training set.
+
+``--sd`` puts mean +- standard deviation over seeds in every cell (for a lesion mean, the sd of the per-seed
+means) and sets each table on a landscape page; ``--models frozen`` shows the frozen-encoder runs
+(``FROZEN_GROUPS``) instead of the benchmark models; ``--text FILE`` also writes the tables as plain text
+with the same numbers. These options build the in-domain tables with the same code as ``ood`` / ``summary``;
+without them the in-domain and encoder-ablation tables are unchanged.
+
 Reads one or more ``summary_all.csv`` from scripts/collect_results.py (several are combined, e.g. the
 benchmark and an ablation folder) and refuses rows of another metric version, and any (model, training set,
 test set, seed, lesion) that appears twice. ``--checkpoint`` says which weights the results come from and
@@ -29,15 +43,21 @@ Examples:
     python scripts/make_latex_tables.py --table encoder-ablation --checkpoint final \
         outputs/benchmark/results_final_epoch/summary_all.csv \
         outputs/frozen_encoder/results_final_epoch/summary_all.csv -o encoder_ablation_table.tex
+    python scripts/make_latex_tables.py "$LB_OUT/results_final_epoch/summary_all.csv" --checkpoint final \
+        --table all --sd -o tables_all_models.tex --text tables_all_models.txt
+    python scripts/make_latex_tables.py outputs/frozen_encoder/results_final_epoch/summary_all.csv \
+        --checkpoint final --table all --sd --models frozen -o tables_frozen.tex --text tables_frozen.txt
 """
 
 from __future__ import annotations
 
 import argparse
 import csv
+import math
 import statistics
 import sys
 from collections import defaultdict
+from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
@@ -86,6 +106,27 @@ TEST_DATASETS = ["idrid", "ddr", "fgadr", "diaretdb1"]  # every test set of the 
 LESIONS = ["EX", "HE", "SE", "MA"]  # column order
 METRICS = [("aupr", "AUPR", "mAUPR"), ("iou", "IoU", "mIoU"), ("dice", "Dice", "mDice")]
 LESION_NAMES = "EX: hard exudates, HE: haemorrhages, SE: soft exudates, MA: microaneurysms"
+
+#: --models frozen: the frozen-encoder runs (outputs/frozen_encoder), in the order of the benchmark groups.
+FROZEN_GROUPS = [
+    [
+        ("swinunetr_flair_frozen", "SwinUNETR (ResNet-50, FLAIR, frozen)"),
+        ("swinunetr_retfound_frozen", "SwinUNETR (ViT-L, RETFound, frozen)"),
+        ("swinunetr_medsam_frozen", "SwinUNETR (ViT-B, MedSAM, frozen)"),
+    ],
+]
+MODEL_SETS = {"benchmark": MODEL_GROUPS, "frozen": FROZEN_GROUPS}
+#: External test sets no model is trained on: (dataset, label, lesions it annotates in column order).
+#: e-ophtha annotates each image for one lesion only (its EX or MA subset), so it scores EX and MA.
+OOD_DATASETS = [("eophtha", "e-ophtha", ["EX", "MA"]), ("diaretdb1", "DIARETDB1", LESIONS)]
+TEST_LESIONS = {**{dataset: LESIONS for dataset, _ in DATASETS}, **{d: les for d, _, les in OOD_DATASETS}}
+#: --table summary: every metric of the evaluator except pixel accuracy (dominated by background), as
+#: (summary.csv column, header).
+SUMMARY_METRICS = [
+    ("aupr", "AUPR"), ("dice", "Dice"), ("iou", "IoU"), ("sensitivity", "Sens."), ("specificity", "Spec."),
+    ("roc_auc", "ROC-AUC"), ("dice_mean_image", "Dice/img"), ("aupr_mean_image", "AUPR/img"),
+    ("image_auroc", "Img AUROC"),
+]  # fmt: skip
 
 
 def load_all(paths: list[Path]) -> dict[tuple[str, str, str, str], dict[str, dict]]:
@@ -304,6 +345,411 @@ def ablation_table(runs, checkpoint_phrase: str, label: str) -> str:
     return "\n".join(lines)
 
 
+# ---------------------------------------------------------------------------------------------------------
+# Tables with standard deviations, external test sets and all metrics (--sd, --models, ood, summary, all).
+# They are built once as a Table and rendered as LaTeX or plain text, so both show the same numbers.
+# ---------------------------------------------------------------------------------------------------------
+
+DATASET_LABELS = {**dict(DATASETS), **{dataset: label for dataset, label, _ in OOD_DATASETS}}
+
+
+def number(row: dict, metric: str) -> float:
+    """A summary.csv value; empty or 'nan' is NaN (an undefined metric). A missing column is an error."""
+    if metric not in row:
+        raise SystemExit(f"summary rows have no {metric!r} column (collected with an older collect_results.py?)")
+    try:
+        return float(row[metric])
+    except (TypeError, ValueError):
+        return math.nan
+
+
+@dataclass
+class Cell:
+    """One table cell: the run-level values of the seeds (finite values only)."""
+
+    values: list[float]
+    partial: bool = False  # the metric was undefined for some lesion or seed, which the mean leaves out
+    bold: bool = False
+
+    def mean(self) -> str:
+        return f"{statistics.mean(self.values):.3f}" if self.values else ""
+
+    def sd(self) -> str:
+        return f"{statistics.stdev(self.values):.3f}" if len(self.values) > 1 else ""
+
+
+@dataclass
+class Row:
+    stub: list[str]
+    cells: list[Cell]
+    n_runs: int
+    block: int = 0  # the best mean of a column is bold within its block (one training set)
+    rule: bool = False  # a rule above this row
+
+
+@dataclass
+class Table:
+    title: str  # plain text
+    caption: str  # LaTeX
+    label: str
+    stub_headers: list[str]
+    groups: list[tuple[str, int]]  # headers over the value columns: (header, number of columns)
+    columns: list[str]
+    rows: list[Row]
+    notes: list[str] = field(default_factory=list)  # plain text; the caption says the same in LaTeX
+
+
+def seed_runs(runs, model: str, train: str, test: str) -> list[dict[str, dict]]:
+    """Lesion rows of each seed of (model, training set, test set), in seed order. Every seed must have every
+    lesion its test set annotates, so that all columns of a row average the same runs."""
+    found = sorted(
+        ((seed, lesions) for (m, tr, te, seed), lesions in runs.items() if (m, tr, te) == (model, train, test)),
+        key=lambda item: int(item[0]),
+    )
+    for seed, lesions in found:
+        missing = [lesion for lesion in TEST_LESIONS[test] if lesion not in lesions]
+        if missing:
+            raise SystemExit(f"{model} seed {seed}: no {'/'.join(missing)} results on {test} (trained on {train})")
+    return [lesions for _, lesions in found]
+
+
+def make_cell(seeds: list[dict[str, dict]], metric: str, lesions: list[str]) -> Cell:
+    """Per seed, the metric of one lesion (``lesions`` of length 1) or its mean over ``lesions``.
+
+    A lesion whose metric is undefined (NaN, e.g. image AUROC when every test image contains the lesion) is
+    left out of the seed's mean and the cell is marked partial; so is a seed without any defined value.
+    """
+    values, partial = [], False
+    for lesion_rows in seeds:
+        per_lesion = [number(lesion_rows[lesion], metric) for lesion in lesions]
+        finite = [v for v in per_lesion if math.isfinite(v)]
+        partial |= len(finite) < len(per_lesion)
+        if finite:
+            values.append(statistics.mean(finite))
+    return Cell(values, partial)
+
+
+def per_lesion_cells(seeds: list[dict[str, dict]], lesions: list[str]) -> list[Cell]:
+    """AUPR, IoU and Dice: each the mean over ``lesions``, then one column per lesion."""
+    cells = []
+    for metric, _, _ in METRICS:
+        cells.append(make_cell(seeds, metric, lesions))
+        cells += [make_cell(seeds, metric, [lesion]) for lesion in lesions]
+    return cells
+
+
+def per_lesion_columns(lesions: list[str]) -> tuple[list[tuple[str, int]], list[str]]:
+    groups = [(name, 1 + len(lesions)) for _, name, _ in METRICS]
+    columns = [column for _, _, mean in METRICS for column in (mean, *lesions)]
+    return groups, columns
+
+
+def rows_by_training_set(runs, groups, test: str | None, cells) -> list[Row]:
+    """One row per (training set, model) with results; ``test`` None scores each model on the test split of
+    its own training set (in-domain). The training set names its block, which is separated by a rule."""
+    rows = []
+    for block, (train, train_label) in enumerate(DATASETS):
+        block_rows = []
+        for group in groups:
+            for model, name in group:
+                target = test or train
+                seeds = seed_runs(runs, model, train, target)
+                if seeds:
+                    stub = ["" if block_rows else train_label, name]
+                    block_rows.append(Row(stub, cells(seeds, target), len(seeds), block=block))
+        if block_rows:
+            block_rows[0].rule = bool(rows)
+            rows += block_rows
+    return rows
+
+
+def image_counts(runs, test: str, lesions: list[str]) -> str:
+    """'27 images', or per lesion when the lesions are scored on different images (e-ophtha)."""
+    sample = next(rows for (_, _, te, _), rows in runs.items() if te == test)
+    counts = {lesion: int(sample[lesion]["n_images"]) for lesion in lesions}
+    if len(set(counts.values())) == 1:
+        return f"{counts[lesions[0]]} images"
+    parts = []
+    for lesion in lesions:
+        with_lesion = sample[lesion].get("n_images_with_lesion")
+        parts.append(f"{lesion} on {counts[lesion]} images" + (f" ({with_lesion} with {lesion})" if with_lesion else ""))
+    return ", ".join(parts)
+
+
+def stat_phrase(sd: bool, seeds: int, latex: bool) -> str:
+    if not sd:
+        return f"mean over {seeds} seeds"
+    pm = r"{\scriptsize$\pm$ standard deviation}" if latex else "± standard deviation"
+    return f"mean {pm} over {seeds} seeds"
+
+
+def finish(table: Table, sd: bool, by_block: bool, partial_note: str = "") -> Table:
+    """Bold the best printed mean of each column (within each block when ``by_block``) and add the notes on
+    markers that occur: every metric here is better when higher."""
+    blocks = {row.block for row in table.rows} if by_block else {None}
+    for block in blocks:
+        rows = [row for row in table.rows if block is None or row.block == block]
+        for c in range(len(table.columns)):
+            means = [row.cells[c].mean() for row in rows if row.cells[c].values]
+            if len(means) < 2:
+                continue
+            best = max(means, key=float)
+            for row in rows:
+                row.cells[c].bold = bool(row.cells[c].values) and row.cells[c].mean() == best
+    most = max(row.n_runs for row in table.rows)
+    where = " per training set" if by_block else ""
+    table.caption += f" Best mean in each column{where} in bold."
+    table.notes.insert(0, f"{stat_phrase(sd, most, False)}; * = best mean in the column{where}")
+    if any(cell.partial for row in table.rows for cell in row.cells):
+        text = partial_note or "the metric was undefined for some lesion or seed"
+        table.caption += rf" $^\dagger$Mean over the lesions where the metric is defined: {text}."
+        table.notes.append(f"† = mean over the lesions where the metric is defined: {text}")
+    if any(row.n_runs < most for row in table.rows):
+        table.caption += r" $^\ddagger$Mean over fewer seeds (number in brackets)."
+        table.notes.append("‡ = mean over fewer seeds (number in brackets)")
+    return table
+
+
+def in_domain_sd_table(runs, groups, dataset: str, label: str, phrase: str, label_name: str, sd: bool):
+    """The in-domain table of one dataset (as ``dataset_table``) built as a Table, with optional sd."""
+    rows, first = [], True
+    for group in groups:
+        group_first = True
+        for model, name in group:
+            seeds = seed_runs(runs, model, dataset, dataset)
+            if not seeds:
+                continue
+            rows.append(Row([name], per_lesion_cells(seeds, LESIONS), len(seeds), rule=group_first and not first))
+            group_first = first = False
+    if not rows:
+        return None
+    seeds = max(row.n_runs for row in rows)
+    n_images = image_counts({k: v for k, v in runs.items() if k[1] == k[2] == dataset}, dataset, LESIONS)
+    group_headers, columns = per_lesion_columns(LESIONS)
+    caption = (
+        rf"In-domain lesion segmentation on the {label} test set ({n_images}): models trained on the {label} "
+        rf"training split, {phrase}, {stat_phrase(sd, seeds, True)}. AUPR is pooled over all field-of-view "
+        r"pixels of the test set; IoU and Dice are pooled likewise at the per-lesion threshold chosen on the "
+        rf"validation set (maximum Dice). mAUPR, mIoU and mDice average the four lesions ({LESION_NAMES})"
+        + ("; their standard deviation is over the per-seed averages." if sd else ".")
+    )
+    title = f"In-domain: {label} test set ({n_images}), models trained on {label}; {phrase}"
+    table = Table(title, caption, label_name, ["Method"], group_headers, columns, rows)
+    return finish(table, sd, by_block=False)
+
+
+def ood_table(runs, groups, test: str, test_label: str, lesions: list[str], phrase: str, label_name: str, sd: bool):
+    """Per-lesion AUPR / IoU / Dice of every (training set, model) on an external test set."""
+    rows = rows_by_training_set(runs, groups, test, lambda seeds, _: per_lesion_cells(seeds, lesions))
+    if not rows:
+        return None
+    seeds = max(row.n_runs for row in rows)
+    counts = image_counts(runs, test, lesions)
+    group_headers, columns = per_lesion_columns(lesions)
+    subset = ""
+    if lesions != LESIONS:
+        subset = (
+            f" {test_label} annotates {' and '.join(lesions)} only, each image for one lesion, so the other "
+            "lesions are not scored."
+        )
+    caption = (
+        rf"Out-of-distribution lesion segmentation on {test_label} ({counts}), a dataset no model was trained "
+        rf"on: models trained on IDRiD, DDR or FGADR, {phrase}, {stat_phrase(sd, seeds, True)}. AUPR is pooled "
+        r"over all field-of-view pixels of the test set; IoU and Dice are pooled likewise at the per-lesion "
+        r"threshold chosen on the validation split of the training set (maximum Dice). mAUPR, mIoU and mDice "
+        rf"average {', '.join(lesions)}" + ("; their standard deviation is over the per-seed averages." if sd else ".")
+        + subset
+    )
+    title = f"Out-of-distribution: {test_label} ({counts}), models trained on IDRiD / DDR / FGADR; {phrase}"
+    table = Table(title, caption, label_name, ["Trained on", "Method"], group_headers, columns, rows)
+    table.notes.append(f"mean columns (mAUPR, mIoU, mDice) average {', '.join(lesions)}" + subset)
+    return finish(table, sd, by_block=True)
+
+
+def summary_table(runs, groups, test: str | None, phrase: str, label_name: str, sd: bool):
+    """Every metric of SUMMARY_METRICS, averaged over the test set's lesions, for every (training set, model);
+    ``test`` None = in-domain (each model on its own training set's test split)."""
+    rows = rows_by_training_set(
+        runs, groups, test,
+        lambda seeds, target: [make_cell(seeds, metric, TEST_LESIONS[target]) for metric, _ in SUMMARY_METRICS],
+    )  # fmt: skip
+    if not rows:
+        return None
+    seeds = max(row.n_runs for row in rows)
+    # Which (test set, lesion) has which metric undefined, for the dagger note.
+    known = {model for group in groups for model, _ in group}
+    undefined = defaultdict(set)
+    for (model, train, target, _), lesions in runs.items():
+        if model in known and (target == test if test else target == train):
+            for lesion in TEST_LESIONS[target]:
+                for metric, header in SUMMARY_METRICS:
+                    if not math.isfinite(number(lesions[lesion], metric)):
+                        undefined[header].add(f"{DATASET_LABELS.get(target, target)} {lesion}")
+    partial = "; ".join(
+        f"{header} undefined for {', '.join(sorted(where))}"
+        + (" (it needs test images with and without the lesion)" if header == "Img AUROC" else "")
+        for header, where in undefined.items()
+    )
+    if test:
+        lesions = TEST_LESIONS[test]
+        setting = f"on {DATASET_LABELS[test]} ({image_counts(runs, test, lesions)}), out of distribution"
+        lesion_text = f"the {len(lesions)} lesions it annotates ({', '.join(lesions)})"
+    else:
+        setting = "in-domain (each model on the test split of its training set)"
+        lesion_text = "the four lesions"
+    caption = (
+        rf"All metrics {setting}: models trained on IDRiD, DDR or FGADR, {phrase}, each metric averaged over "
+        rf"{lesion_text}, {stat_phrase(sd, seeds, True)}"
+        + (" (standard deviation over the per-seed averages)" if sd else "")
+        + ". AUPR and ROC-AUC are pooled over all field-of-view pixels of the test set; Dice, IoU, sensitivity "
+        r"(Sens.) and specificity (Spec.) are pooled likewise at the per-lesion threshold chosen on the "
+        r"validation split of the training set (maximum Dice). Dice/img: mean per-image Dice over the images "
+        r"that contain the lesion or have false positives; AUPR/img: mean per-image AUPR over the images that "
+        r"contain the lesion; Img AUROC: detection of the lesion in an image from its maximum logit. Pixel "
+        r"accuracy is left out (dominated by background)."
+    )
+    title = f"All metrics {setting}, averaged over {lesion_text}; {phrase}"
+    columns = [header for _, header in SUMMARY_METRICS]
+    table = Table(title, caption, label_name, ["Trained on", "Method"], [], columns, rows)
+    table.notes.append(
+        "AUPR, ROC-AUC pooled over FOV pixels; Dice, IoU, Sens., Spec. pooled at the validation threshold; "
+        "Dice/img, AUPR/img per-image means; Img AUROC = image-level detection from the max logit"
+    )
+    return finish(table, sd, by_block=True, partial_note=partial)
+
+
+def latex_cell(cell: Cell, sd: bool) -> str:
+    if not cell.values:
+        return "--"
+    text = rf"\textbf{{{cell.mean()}}}" if cell.bold else cell.mean()
+    if sd and cell.sd():
+        text += rf"{{\scriptsize$\pm${cell.sd()}}}"
+    return text + (r"$^\dagger$" if cell.partial else "")
+
+
+def render_latex(table: Table, sd: bool) -> str:
+    """A table float; with ``sd`` on its own landscape page. Wide tables shrink to the line width."""
+    most = max(row.n_runs for row in table.rows)
+    n_stub = len(table.stub_headers)
+    lines = [r"\begin{landscape}"] if sd else []
+    lines += [
+        r"\begin{table}[!htbp]" if sd else r"\begin{table}[t]",
+        r"\centering",
+        rf"\caption{{{table.caption}}}",
+        rf"\label{{{table.label}}}",
+        r"\footnotesize" if len(table.rows) > 15 else r"\small",
+        r"\resizebox{\ifdim\width>\linewidth\linewidth\else\width\fi}{!}{%",
+        r"\begin{tabular}{" + "l" * n_stub + " " + "c" * len(table.columns) + "}",
+        r"\toprule",
+    ]
+    if table.groups:
+        cells, rules, start = [""] * n_stub, [], n_stub + 1
+        for header, span in table.groups:
+            cells.append(rf"\multicolumn{{{span}}}{{c}}{{{header}}}")
+            rules.append(rf"\cmidrule(lr){{{start}-{start + span - 1}}}")
+            start += span
+        lines += [" & ".join(cells) + r" \\", "".join(rules)]
+    lines += [" & ".join(table.stub_headers + table.columns) + r" \\", r"\midrule"]
+    for row in table.rows:
+        if row.rule:
+            lines.append(r"\midrule")
+        stub = list(row.stub)
+        if row.n_runs < most:
+            stub[-1] += rf"$^\ddagger$ ({row.n_runs})"
+        lines.append(" & ".join(stub + [latex_cell(cell, sd) for cell in row.cells]) + r" \\")
+    lines += [r"\bottomrule", r"\end{tabular}}", r"\end{table}"]
+    if sd:
+        lines.append(r"\end{landscape}")
+    return "\n".join(lines)
+
+
+def text_cell(cell: Cell, sd: bool) -> str:
+    if not cell.values:
+        return "--"
+    text = cell.mean() + (f" ± {cell.sd()}" if sd and cell.sd() else "")
+    return text + ("*" if cell.bold else "") + ("†" if cell.partial else "")
+
+
+def render_text(table: Table, sd: bool) -> str:
+    """The same table as aligned plain text."""
+    most = max(row.n_runs for row in table.rows)
+    header = table.stub_headers + table.columns
+    body = []
+    for row in table.rows:
+        stub = list(row.stub)
+        if row.n_runs < most:
+            stub[-1] += f" ‡({row.n_runs})"
+        body.append((row.rule, stub + [text_cell(cell, sd) for cell in row.cells]))
+    widths = [max(len(text) for text in column) for column in zip(header, *(cells for _, cells in body))]
+
+    def line(cells: list[str]) -> str:
+        return "  ".join(text.ljust(width) for text, width in zip(cells, widths)).rstrip()
+
+    lines = [table.title, "-" * len(table.title), *table.notes]
+    if table.groups:
+        n_stub = len(table.stub_headers)
+        parts, start = ["  ".join(" " * w for w in widths[:n_stub])], n_stub
+        for name, span in table.groups:
+            width = sum(widths[start : start + span]) + 2 * (span - 1)
+            parts.append(f" {name} ".center(width, "-"))
+            start += span
+        lines.append("  ".join(parts).rstrip())
+    lines.append(line(header))
+    for rule, cells in body:
+        if rule:
+            lines.append("")
+        lines.append(line(cells))
+    return "\n".join(lines)
+
+
+def select_models(all_runs, models: str):
+    """The runs of the ``--models`` set; models of the other set are left out (with a note)."""
+    known = {model for group in MODEL_SETS[models] for model, _ in group}
+    labelled = {model for groups in MODEL_SETS.values() for group in groups for model, _ in group}
+    present = {model for model, _, _, _ in all_runs}
+    if present - labelled:
+        raise SystemExit(f"no label for models {sorted(present - labelled)}; add them to MODEL_GROUPS or FROZEN_GROUPS")
+    if present - known:
+        print(f"not in --models {models}, left out: {', '.join(sorted(present - known))}")
+    runs = {key: rows for key, rows in all_runs.items() if key[0] in known}
+    if not runs:
+        raise SystemExit(f"no results for any model of --models {models}")
+    return runs
+
+
+def build_tables(kind: str, runs, models: str, phrase: str, label_prefix: str, sd: bool) -> list[Table]:
+    """``in-domain`` (per dataset), ``summary`` (in-domain, then each external test set), ``ood`` (each
+    external test set) or ``all`` (in-domain per dataset, in-domain summary, ood, external summaries)."""
+    groups = MODEL_SETS[models]
+    prefix = label_prefix + ("frozen-" if models == "frozen" else "")
+    suffix = "-sd" if sd else ""
+    tables: list[Table] = []
+
+    def add(table: Table | None, what: str) -> None:
+        if table is None:
+            print(f"no results for {what}: table skipped")
+        else:
+            tables.append(table)
+
+    if kind in ("in-domain", "all"):
+        for dataset, label in DATASETS:
+            add(in_domain_sd_table(runs, groups, dataset, label, phrase, f"{prefix}{dataset}{suffix}", sd),
+                f"in-domain {label}")  # fmt: skip
+    if kind in ("summary", "all"):
+        add(summary_table(runs, groups, None, phrase, f"{prefix}summary-in-domain{suffix}", sd), "in-domain summary")
+    if kind in ("ood", "all"):
+        for dataset, label, lesions in OOD_DATASETS:
+            add(ood_table(runs, groups, dataset, label, lesions, phrase, f"{prefix}ood-{dataset}{suffix}", sd),
+                f"{label} (out of distribution)")  # fmt: skip
+    if kind in ("summary", "all"):
+        for dataset, label, _ in OOD_DATASETS:
+            add(summary_table(runs, groups, dataset, phrase, f"{prefix}summary-{dataset}{suffix}", sd),
+                f"{label} summary")  # fmt: skip
+    if not tables:
+        raise SystemExit("no results for any requested table")
+    return tables
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     parser.add_argument(
@@ -318,15 +764,40 @@ def main() -> int:
     )
     parser.add_argument(
         "--table",
-        choices=("in-domain", "encoder-ablation"),
+        choices=("in-domain", "encoder-ablation", "ood", "summary", "all"),
         default="in-domain",
         help="which table(s) to write",
     )
+    parser.add_argument("--sd", action="store_true", help="mean ± standard deviation over seeds in every cell")
+    parser.add_argument(
+        "--models", choices=sorted(MODEL_SETS), default="benchmark", help="which labelled models the tables show"
+    )
+    parser.add_argument("--text", type=Path, default=None, help="also write the tables as plain text here")
     args = parser.parse_args()
     sources = ", ".join(str(path) for path in args.summary)
 
     all_runs = load_all(args.summary)
-    if args.table == "encoder-ablation":
+    new_style = args.table in ("ood", "summary", "all") or args.sd or args.models != "benchmark"
+    if args.table == "encoder-ablation" and (args.sd or args.models != "benchmark" or args.text):
+        raise SystemExit("--sd, --models and --text do not apply to --table encoder-ablation (it always has sd)")
+    if args.text and not new_style:
+        raise SystemExit("--text needs --sd, --models frozen or --table ood / summary / all")
+    landscape = False
+    if new_style:
+        runs = select_models(all_runs, args.models)
+        phrase, label_prefix, provenance = checkpoint_provenance(runs, args.checkpoint)
+        built = build_tables(args.table, runs, args.models, phrase, label_prefix, args.sd)
+        tables = [render_latex(table, args.sd) for table in built]
+        landscape = args.sd
+        if args.text:
+            text_header = [
+                f"Generated by scripts/make_latex_tables.py from {sources} on {date.today().isoformat()}.",
+                f"Metric version {METRIC_VERSION}. {LESION_NAMES}.",
+                *(line.lstrip("% ") for line in provenance),
+            ]
+            args.text.write_text("\n".join(text_header) + "\n\n" + "\n\n\n".join(render_text(t, args.sd) for t in built) + "\n")
+            print(f"wrote {args.text}")
+    elif args.table == "encoder-ablation":
         prefixes = {prefix for _, rows in ENCODER_ABLATION for prefix, _, _ in rows}
         runs = {key: rows for key, rows in all_runs.items() if key[0] in prefixes}
         if not runs:
@@ -355,6 +826,7 @@ def main() -> int:
         r"\usepackage{booktabs}",
         r"\usepackage{graphicx}",
         r"\usepackage[skip=6pt]{caption}",
+        *([r"\usepackage{pdflscape}"] if landscape else []),
         r"\begin{document}",
         "",
     ]

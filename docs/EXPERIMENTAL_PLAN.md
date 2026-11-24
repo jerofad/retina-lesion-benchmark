@@ -41,7 +41,7 @@ Target: MIDL 2027, Special Track *Clinical Translation & Validation*
 | Download script for scriptable datasets (`scripts/download_datasets.sh`) | done |
 | Canonical lesion ontology (MA, HE, EX, SE, IRMA, NV) and per-dataset mapping | done |
 | Source adapters for IDRiD, DDR, FGADR, DIARETDB1, e-ophtha, MAPLES-DR | done; verified on real IDRiD, DDR, DIARETDB1 (2026-11-06) |
-| Manifests + deterministic splits (`scripts/build_manifests.py`) | done; committed for IDRiD (81), DDR (757), DIARETDB1 (89) |
+| Manifests + deterministic splits (`scripts/build_manifests.py`) | done; committed for IDRiD (81), DDR (757), DIARETDB1 (89), e-ophtha (463, test only; 2026-11-24) |
 | Preprocessing (FOV crop, square pad, resize) + PyTorch dataset with `valid` / `fov` | done |
 | Visual check per dataset (`scripts/visualize_samples.py`) | done for IDRiD, DDR, DIARETDB1; FOV detection fixed for grey backgrounds (71 DDR images, 1 DIARETDB1) |
 | DIARETDB1 v2.1 XML -> confidence-weighted agreement maps (`scripts/rasterize_diaretdb1.py`) | done |
@@ -85,9 +85,10 @@ Counts are from the original papers. Phase 1 statistics must confirm them.
 - **Models.** All with an ImageNet-pretrained encoder where applicable, multi-label sigmoid head (one channel per lesion):
   - CNN (segmentation_models_pytorch): U-Net, U-Net++, DeepLabV3+, FPN, all with an ImageNet ResNet-50 encoder
     (the same smp weights as the Swin-UNETR ResNet-50 control). They used ResNet-34 until 2026-11-23 and were
-    retrained with ResNet-50 so every ResNet in the benchmark is the same backbone; the ResNet-34 runs are kept
-    in `outputs/dropped_resnet34/`. MA-Net was dropped: at 1024 px its position-attention block overflows fp16
-    under AMP (NaN outputs on DDR and FGADR).
+    retrained with ResNet-50 so every ResNet in the benchmark is the same backbone. The ResNet-34 run folders and
+    models were deleted on 2026-11-24; their collected results are kept in `outputs/dropped_resnet34/`. MA-Net was
+    dropped: at 1024 px its position-attention block overflows fp16 under AMP (NaN outputs on DDR and FGADR); its
+    checkpoints were deleted on 2026-11-24.
   - Transformer (smp >= 0.6): SegFormer (MiT-B2) and UPerNet + Swin-T (timm ImageNet weights, `img_size` = training
     resolution).
   - **Swin-UNETR** (`arch: swinunetr`): 2D port of MONAI's Swin-UNETR decoder (no MONAI dependency) on a timm

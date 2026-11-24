@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -23,6 +24,7 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 def load_script(name: str):
     spec = importlib.util.spec_from_file_location(f"script_{name}", SCRIPTS / f"{name}.py")
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # dataclasses look their module up there
     spec.loader.exec_module(module)
     return module
 
@@ -242,3 +244,127 @@ def test_encoder_ablation_table(tmp_path, monkeypatch, capsys):
     write_summary(full, synthetic_rows())
     with pytest.raises(SystemExit, match="no results for any model"):
         run_script(monkeypatch, "make_latex_tables", str(full), *table)
+
+
+#: Lesions per test set and (images, images with the lesion), as in the real test sets.
+TABLE_TESTS = {
+    "idrid": {"EX": (27, 27), "HE": (27, 27), "SE": (27, 14), "MA": (27, 27)},
+    "ddr": {lesion: (225, 100) for lesion in ("EX", "HE", "SE", "MA")},
+    "fgadr": {lesion: (367, 200) for lesion in ("EX", "HE", "SE", "MA")},
+    "diaretdb1": {lesion: (61, 20) for lesion in ("EX", "HE", "SE", "MA")},
+    "eophtha": {"EX": (82, 47), "MA": (381, 148)},
+}
+LESION_OFFSET = {"EX": 0.3, "HE": 0.2, "SE": 0.1, "MA": 0.0}
+
+
+def table_rows(model: str, base: float, seeds=("0", "1", "2")) -> list[dict]:
+    """Every training set x test set (incl. e-ophtha with EX/MA only), all summary metrics.
+    AUPR = base + lesion offset + 0.01 x seed, 0.2 lower out of domain; image AUROC is undefined on IDRiD for
+    the lesions every IDRiD test image contains (as in the real data)."""
+    rows = []
+    for seed in seeds:
+        for train in ("idrid", "ddr", "fgadr"):
+            for test, lesions in TABLE_TESTS.items():
+                for lesion, (n, with_lesion) in lesions.items():
+                    aupr = base + LESION_OFFSET[lesion] + 0.01 * int(seed) - 0.2 * (test != train)
+                    rows.append({
+                        "model": model, "run_name": f"{model}__{train}__s{seed}", "train_datasets": train,
+                        "eval_dataset": test, "eval_split": "test", "seed": seed, "lesion": lesion,
+                        "n_images": str(n), "n_images_with_lesion": str(with_lesion),
+                        "aupr": aupr, "iou": aupr - 0.1, "dice": aupr - 0.05, "sensitivity": 0.5,
+                        "specificity": 0.99, "roc_auc": 0.9, "dice_mean_image": 0.4, "aupr_mean_image": 0.35,
+                        "image_auroc": "nan" if with_lesion == n else 0.8,
+                        "metric_version": str(METRIC_VERSION), "checkpoint_metric_version": "2",
+                        "checkpoint_epoch": "100", "threshold_source": "checkpoint",
+                    })  # fmt: skip
+    return rows
+
+
+def table_row(tex: str, label: str, starts: str) -> list[str]:
+    """Cells of the first row starting with ``starts`` in the LaTeX table labelled ``label``."""
+    table = tex.split(rf"\label{{{label}}}")[1].split(r"\end{table}")[0]
+    line = next(line for line in table.splitlines() if line.startswith(starts))
+    return line.removesuffix(r" \\").split(" & ")
+
+
+def test_tables_with_sd_ood_and_summary(tmp_path, monkeypatch):
+    summary, out, text = tmp_path / "summary_all.csv", tmp_path / "tables.tex", tmp_path / "tables.txt"
+    write_summary(summary, table_rows("unet", 0.3) + table_rows("segformer_mitb2", 0.4))
+    args = [str(summary), "--table", "all", "--sd", "--checkpoint", "final", "-o", str(out), "--text", str(text)]
+    assert run_script(monkeypatch, "make_latex_tables", *args) == 0
+    tex = out.read_text()
+    assert tex.count(r"\begin{table}") == 8 and r"\usepackage{pdflscape}" in tex
+    sd = r"{\scriptsize$\pm$0.010}"
+
+    # In-domain IDRiD: SegFormer mAUPR = 0.4 + mean offset 0.15 + 0.01 x seed -> 0.560 +- 0.010; EX 0.710.
+    cells = table_row(tex, "tab:results-final-idrid-sd", "SegFormer")
+    assert cells[1:3] == [rf"\textbf{{0.560}}{sd}", rf"\textbf{{0.710}}{sd}"]
+    assert table_row(tex, "tab:results-final-idrid-sd", "U-Net")[1] == f"0.460{sd}"
+
+    # e-ophtha: EX and MA only; trained on IDRiD, U-Net EX 0.3 + 0.3 - 0.2 = 0.410, MA 0.110, mean 0.260.
+    ood = tex.split(r"\label{tab:results-final-ood-eophtha-sd}")[1].split(r"\end{table}")[0]
+    assert r"Trained on & Method & mAUPR & EX & MA & mIoU & EX & MA & mDice & EX & MA \\" in ood
+    assert table_row(tex, "tab:results-final-ood-eophtha-sd", "IDRiD & U-Net")[2:5] == [
+        f"0.260{sd}", f"0.410{sd}", f"0.110{sd}"
+    ]  # fmt: skip
+    assert "EX on 82 images (47 with EX), MA on 381 images (148 with MA)" in tex
+    assert len(table_row(tex, "tab:results-final-ood-diaretdb1-sd", "IDRiD & U-Net")) == 2 + 15
+
+    # Summary, in-domain: image AUROC on IDRiD is defined for SE only -> marked; on DDR it is not marked.
+    zero = r"{\scriptsize$\pm$0.000}"
+    assert table_row(tex, "tab:results-final-summary-in-domain-sd", "IDRiD & U-Net")[-1] == (
+        rf"\textbf{{0.800}}{zero}$^\dagger$"
+    )  # fmt: skip
+    assert table_row(tex, "tab:results-final-summary-in-domain-sd", "DDR & U-Net")[-1] == rf"\textbf{{0.800}}{zero}"
+    assert "Img AUROC undefined for IDRiD EX, IDRiD HE, IDRiD MA" in tex
+    # e-ophtha summary: AUPR averaged over EX and MA; best per training set. The training set names only
+    # the first row of its block.
+    assert table_row(tex, "tab:results-final-summary-eophtha-sd", "DDR & U-Net")[2] == f"0.260{sd}"
+    assert table_row(tex, "tab:results-final-summary-eophtha-sd", " & SegFormer")[2] == rf"\textbf{{0.360}}{sd}"
+
+    # The text file shows the same numbers.
+    txt = text.read_text()
+    assert "0.560 ± 0.010*" in txt and "0.260 ± 0.010" in txt and "0.800 ± 0.000*†" in txt
+    assert "† = mean over the lesions where the metric is defined" in txt and "final-epoch weights" in txt
+
+    # Without --sd the in-domain means are those of the original table.
+    plain = tmp_path / "plain.tex"
+    assert run_script(monkeypatch, "make_latex_tables", str(summary), "--checkpoint", "final", "-o", str(plain)) == 0
+    def means(cells: list[str]) -> list[str]:
+        return [re.search(r"\d\.\d{3}", cell).group() for cell in cells[1:]]  # the first number is the mean
+
+    for model in ("SegFormer", "U-Net"):
+        old = table_row(plain.read_text(), "tab:results-final-idrid", model)
+        new = table_row(tex, "tab:results-final-idrid-sd", model)
+        assert means(old) == means(new) and len(old) == 16
+
+
+def test_frozen_tables_and_guards(tmp_path, monkeypatch, capsys):
+    summary, out, text = tmp_path / "summary_all.csv", tmp_path / "tables.tex", tmp_path / "tables.txt"
+    write_summary(summary, table_rows("swinunetr_flair_frozen", 0.3) + table_rows("unet", 0.4))
+    args = [str(summary), "--table", "ood", "--models", "frozen", "--checkpoint", "final", "-o", str(out)]
+    assert run_script(monkeypatch, "make_latex_tables", *args) == 0
+    assert "not in --models frozen, left out: unet" in capsys.readouterr().out
+    tex = out.read_text()
+    assert r"\label{tab:results-final-frozen-ood-eophtha}" in tex and "pdflscape" not in tex
+    assert "SwinUNETR (ResNet-50, FLAIR, frozen)" in tex and "U-Net" not in tex
+    # A single model per training set: nothing is bold; without --sd no standard deviations.
+    assert r"\textbf" not in tex and r"\pm" not in tex
+
+    # Fewer seeds are marked; a seed without a lesion of its test set, an unlabelled model and --text
+    # with the original in-domain table are refused.
+    rows = table_rows("swinunetr_flair_frozen", 0.3) + table_rows("swinunetr_medsam_frozen", 0.3, seeds=("0", "1"))
+    write_summary(summary, rows)
+    assert run_script(monkeypatch, "make_latex_tables", *args, "--text", str(text)) == 0
+    assert r"SwinUNETR (ViT-B, MedSAM, frozen)$^\ddagger$ (2)" in out.read_text()
+    assert "SwinUNETR (ViT-B, MedSAM, frozen) ‡(2)" in text.read_text()
+    write_summary(summary, [r for r in rows if not (r["eval_dataset"] == "eophtha" and r["lesion"] == "MA"
+                                                    and r["seed"] == "1")])  # fmt: skip
+    with pytest.raises(SystemExit, match="seed 1: no MA results on eophtha"):
+        run_script(monkeypatch, "make_latex_tables", *args)
+    write_summary(summary, table_rows("swinunetr_retfound_baselr", 0.3))
+    with pytest.raises(SystemExit, match="no label for models"):
+        run_script(monkeypatch, "make_latex_tables", *args)
+    write_summary(summary, table_rows("unet", 0.3))
+    with pytest.raises(SystemExit, match="--text needs"):
+        run_script(monkeypatch, "make_latex_tables", str(summary), "-o", str(out), "--text", str(text))
