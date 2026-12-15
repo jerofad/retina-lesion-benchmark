@@ -1,5 +1,5 @@
 """Result folders written by :func:`lesionbench.engine.evaluate_checkpoint`: atomic writing and one shared
-completeness check (bug-review WP1 #12).
+completeness check.
 
 A result folder (``<run>/<eval-dir>/<dataset>_<split>[__<degradation>]``) holds ``summary.csv``,
 ``per_image.csv`` and ``histograms.npz``. They are written into ``<name>.partial/`` and swapped in only when

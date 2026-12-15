@@ -131,8 +131,8 @@ def retsam_stage_features(swin: nn.Module, x: torch.Tensor) -> list[torch.Tensor
 
     Each output is layer-normalised as RetSAM's decoders read the encoder (``proj_out(normalize=True)``,
     no parameters). The computation is MONAI 1.5.2's 2D ``BasicLayer.forward``, split before its
-    ``downsample``: the merged map feeds the next stage exactly as in MONAI (tests/test_retsam.py checks
-    this). A stage whose ``downsample`` was removed (the last one, for the shared decoder) ends there.
+    ``downsample``: the merged map feeds the next stage exactly as in MONAI. A stage whose ``downsample``
+    was removed (the last one, for the shared decoder) ends there.
     ``x`` must already be in RetSAM's input normalisation (:func:`retsam_input`).
     """
     from einops import rearrange

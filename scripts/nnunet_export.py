@@ -1,7 +1,7 @@
 """Write a training set as an nnU-Net raw dataset (lesionbench.models.nnunet); our train/val split = fold 0.
 
 The training set is one dataset or several joined with "+" (``idrid+ddr+fgadr``: their pooled train and val
-splits, as slurm/train.sbatch pools them for the other models).
+splits, as the other models are trained on them).
 
 The images are exactly what every other model is trained on before augmentation: the benchmark protocol's
 preprocessing (``--config``'s data block: FOV crop, pad to square, resize to 1024 px, uint8 RGB). Only the
@@ -12,8 +12,8 @@ preprocessing (``--config``'s data block: FOV crop, pad to square, resize to 102
         labelsTr/<case>.png        uint8 bitmask of the lesions: bit k = lesion k of LESION_ORDER (MA 1, HE 2,
                                    EX 4, SE 8), so overlapping lesions are kept
         dataset.json               one region per lesion (the bitmask values that contain it), sigmoid outputs
-        splits_final.json          one fold: our train / val split (copied into nnUNet_preprocessed by
-                                   slurm/nnunet_plan.sbatch; nnU-Net would otherwise make its own 5 folds)
+        splits_final.json          one fold: our train / val split (copy it into nnUNet_preprocessed
+                                   after planning; nnU-Net would otherwise make its own 5 folds)
         cases.csv                  case -> sample_id, split (case = <dataset>_<running number>)
 
 ``channel_names`` R, G, B is nnU-Net's own convention for natural RGB images (its RoadSegmentation example):

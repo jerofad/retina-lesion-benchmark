@@ -14,13 +14,13 @@
 
 Both checkpoints get per-lesion logit thresholds (maximum pooled Dice) and a mean AUPR on our validation
 split, computed by lesionbench.engine exactly as for every other model. Evaluate afterwards with
-slurm/nnunet_evaluate.sbatch (scripts/evaluate_runs.py on ``nnunet__*``: ``eval/`` from best.pt,
-``final_epoch/`` from last.pt).
+scripts/evaluate_runs.py on ``nnunet__*`` (``eval/`` from best.pt, ``final_epoch/`` from last.pt; README.md,
+nnU-Net).
 
 Checks: training finished (checkpoint_final present, checkpoint_latest removed); the split nnU-Net trained
 with (nnUNet_preprocessed/.../splits_final.json) is the exported train/val split and its log says it used it.
 
-Needs nnunetv2: run in the nnU-Net environment (``LB_VENV``, slurm/env.sh).
+Needs nnunetv2: run in the nnU-Net environment (README.md, nnU-Net).
 
 Example:
     python scripts/nnunet_import.py idrid --seed 0 --dataset-id 901 --nnunet-root $LB_ROOT/outputs/nnunet \
@@ -63,7 +63,7 @@ PROTOCOL = "configs/benchmark/unet.yaml"
 #: Files of the trained model kept with the run (provenance).
 COPIED = ("plans.json", "dataset.json", "dataset_fingerprint.json")
 FOLD_COPIED = ("debug.json", "progress.png")
-JOBS_FILE = "lesionbench_jobs.jsonl"  # written by slurm/nnunet_train.sbatch, one JSON line per job
+JOBS_FILE = "lesionbench_jobs.jsonl"  # optional provenance, one JSON line per training job
 
 
 def sha256(path: Path, chunk: int = 1 << 24) -> str:

@@ -13,7 +13,7 @@ class MaplesDR(DatasetSource):
 
     MAPLES-DR distributes annotations only; the fundus images come from MESSIDOR, which
     needs its own licence. Combine the two with the ``maples-dr`` Python package and
-    export them to this layout (see docs/DATASETS.md)::
+    export them to this layout (see README.md, Data)::
 
         MAPLES-DR/{train,test}/fundus/<id>.png
         MAPLES-DR/{train,test}/{microaneurysms,hemorrhages,exudates,

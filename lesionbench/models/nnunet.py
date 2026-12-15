@@ -37,7 +37,7 @@ Config (written by scripts/nnunet_import.py)::
         use_gaussian: true
         use_mirroring: true
 
-Needs ``nnunetv2`` (installed only in the nnU-Net environment, see slurm/env.sh ``LB_VENV``); it is imported
+Needs ``nnunetv2`` (installed only in the nnU-Net environment, see README.md, nnU-Net); it is imported
 when an nnU-Net model is built.
 """
 

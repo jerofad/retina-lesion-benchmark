@@ -20,7 +20,7 @@ Another checkpoint: ``--checkpoint last.pt --eval-dir final_epoch`` scores each 
 validation for those weights. The folder name must not start with ``eval`` (scripts/collect_results.py reads
 every ``eval*`` folder as best-checkpoint results); collect it with ``collect_results.py --eval-dir``.
 
-Degraded test images (docs/QUALITY_ROBUSTNESS_PLAN.md, Part C): ``--degradation all`` (or tags such as
+Degraded test images (README.md): ``--degradation all`` (or tags such as
 ``blur-s2``; ``none`` = identity check) with ``--degradations-file configs/quality/degradations.json`` writes
 ``<dataset>_<split>__<tag>/`` folders. ``--thresholds-from final_epoch`` then gives every condition exactly
 the thresholds of that clean evaluation: the run's own checkpoint thresholds (current metric version) or

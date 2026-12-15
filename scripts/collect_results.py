@@ -25,8 +25,7 @@ leftover ``.partial`` folders are skipped and reported. Results on degraded imag
 of every row key and seed group.
 
 Example:
-    python scripts/collect_results.py /scratch/$USER/Retina-Lesion-Segmentation/outputs/benchmark \
-        --runlist runs/benchmark.tsv
+    python scripts/collect_results.py outputs/benchmark --eval-dir final_epoch
 """
 
 from __future__ import annotations

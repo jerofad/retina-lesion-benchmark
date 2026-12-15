@@ -1,14 +1,14 @@
 # Benchmark: U-Net, ImageNet ResNet-50.
 #
-# Dataset-agnostic: slurm/train.sbatch sets data.train, data.val, seed and
-# run_name=<model>__<dataset>__s<seed> (runs/benchmark.tsv lists every run). Everything below the model
-# block is the shared protocol (docs/EXPERIMENTAL_PLAN.md, Phase 2) and identical in all benchmark configs.
+# Dataset-agnostic: the training command sets data.train, data.val, seed and
+# run_name=<model>__<dataset>__s<seed> (README.md, Experiment grids). Everything below the model
+# block is the shared protocol (README.md, Training protocol) and identical in all benchmark configs.
 run_name: unet__idrid__s0
 seed: 0
 output_dir: outputs
 
 data:
-  root: data/raw              # symlink to the data root (slurm/setup_env.sh)
+  root: data/raw              # symlink to the data root (README.md, Data)
   manifests: data/manifests   # committed, frozen splits
   train: [idrid]
   val: [idrid]
@@ -19,7 +19,7 @@ data:
   augment: true
   max_train_samples: null
   max_val_samples: null
-  num_workers: 7              # slurm/train.sbatch sets SLURM_CPUS_PER_TASK - 1
+  num_workers: 7              # 8 CPUs per run: 7 workers + the main process
 
 model:
   arch: unet
@@ -43,7 +43,7 @@ train:
   log_every: 50
   resume_save_minutes: 20
 
-# Best checkpoint on every test set: in-domain (Phase 3) and cross-dataset (Phase 4) in one pass.
+# Best checkpoint on every test set: in-domain and cross-dataset in one pass.
 evaluate:
   - {dataset: idrid, splits: [test]}
   - {dataset: ddr, splits: [test]}

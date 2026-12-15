@@ -4,7 +4,7 @@
 #
 # Downloads the fundus lesion-segmentation datasets that can be fetched without
 # a registration form into DATA_ROOT, one sub-folder per dataset. Folder names
-# match what lesionbench.data.sources expects (see docs/DATASETS.md).
+# match what lesionbench.data.sources expects (see README.md, Data).
 #
 #   Scripted : IDRiD (~1 GB), DDR (~13 GB), DIARETDB1 (~145 MB)
 #   Manual   : FGADR, e-ophtha, MAPLES-DR (+ MESSIDOR images)
@@ -245,7 +245,7 @@ write_manual_access_notes() {
 
 These need a form, email or licence, so they cannot be scripted. Extract each into
 the folder named below (inside this directory), then run scripts/build_manifests.py.
-The expected layout of each dataset is in docs/DATASETS.md.
+The expected layout of each dataset is in the repository's README.md (Data).
 
 | Folder | Dataset | Lesions | How to get it |
 |---|---|---|---|

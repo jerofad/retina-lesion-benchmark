@@ -1,4 +1,4 @@
-"""Synthetic image degradations for the robustness experiment (docs/QUALITY_ROBUSTNESS_PLAN.md, Part C).
+"""Synthetic image degradations for the robustness experiment (README.md, Degraded test images).
 
 Applied at test time to the preprocessed image (``FundusPreprocessor`` output: FOV-cropped, square, 1024 px),
 so a severity means the same thing on every dataset whatever its native resolution. Only pixels inside the
@@ -39,7 +39,7 @@ the plan: the paper's Eq. 3 adds noise to the blur but the released code does no
 random, here the intensities are fixed per severity; the colour operations follow torchvision's tensor
 semantics (Shen applies the same torchvision functions to PIL images, which differs only in uint8 rounding).
 ``haze`` is a cataract-style atmospheric-scattering veil, not part of Shen's model. Severities are
-calibrated with the image-quality grader (scripts/calibrate_degradations.py) and stored in
+calibrated with an image-quality grader and stored in
 ``configs/quality/degradations.json``.
 """
 

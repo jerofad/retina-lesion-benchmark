@@ -46,11 +46,11 @@ class DatasetSource(ABC):
         data_root = Path(data_root).absolute()
         root = data_root / self.dirname
         if not root.is_dir():
-            raise DatasetNotFoundError(f"{self.name}: folder {root} not found (see docs/DATASETS.md)")
+            raise DatasetNotFoundError(f"{self.name}: folder {root} not found (see README.md, Data)")
 
         records = sorted(self._index(root), key=lambda r: r.sample_id)
         if not records:
-            raise DatasetNotFoundError(f"{self.name}: no images under {root} (see docs/DATASETS.md)")
+            raise DatasetNotFoundError(f"{self.name}: no images under {root} (see README.md, Data)")
         duplicates = [sid for sid, n in Counter(r.sample_id for r in records).items() if n > 1]
         if duplicates:
             raise ValueError(f"{self.name}: duplicate sample ids, e.g. {duplicates[:3]}")

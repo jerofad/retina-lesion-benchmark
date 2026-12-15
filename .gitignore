@@ -5,8 +5,31 @@ outputs/
 *.pth
 *.pt
 *.ckpt
-# pretrained weights: a directory or a symlink (slurm/setup_env.sh)
+# pretrained weights: a directory or a symlink to one (see README.md)
 /weights
+
+# Kept locally, not part of the published code: tests, cluster job scripts, run lists, notes, analysis
+/tests/
+/docs/
+/notebooks/
+/paper/
+/runs/
+/slurm/
+/matplotlb_style.txt
+/scripts/analyze_in_domain.py
+/scripts/analyze_quality.py
+/scripts/bootstrap_results.py
+/scripts/calibrate_degradations.py
+/scripts/check_nnunet_equivalence.py
+/scripts/check_retsam_reference.py
+/scripts/make_latex_tables.py
+/scripts/plot_in_domain.py
+/scripts/plot_quality.py
+/scripts/profile_models.py
+/scripts/score_quality.py
+/scripts/verify_torrent_payload.py
+# superseded by configs/quality/degradations.json
+/configs/quality/degradations_v1_20261125.json
 
 # Python
 __pycache__/

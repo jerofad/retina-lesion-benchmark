@@ -1,6 +1,6 @@
 """Training loop and evaluation, shared by every model and dataset.
 
-Protocol (docs/EXPERIMENTAL_PLAN.md, Phase 2): AdamW + (warmup) cosine schedule, AMP on CUDA,
+Protocol (README.md, Training protocol): AdamW + (warmup) cosine schedule, AMP on CUDA,
 checkpoint chosen by mean validation AUPR over lesions, per-lesion threshold chosen on validation
 (max pooled Dice) and frozen for every test set.
 
