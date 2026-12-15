@@ -1,0 +1,59 @@
+# Frozen-encoder ablation: Swin-UNETR decoder (shared), RetSAM's Swin encoder (wiring as in
+# configs/benchmark/swinunetr_retsam.yaml). Only the decoder trains.
+#
+# Identical to configs/benchmark/swinunetr_retsam.yaml except model.params.freeze_encoder
+# (tests/test_configs.py checks this): same loss, protocol and hyperparameters, fp16 on every dataset.
+# The encoder stays in eval mode and out of the optimiser, so encoder_lr_mult has no effect.
+# RetSAM's pretraining used pseudo-labels on all of DDR and DIARETDB1 (flagged in the tables).
+# Runs (runs/frozen_encoder.tsv) go to their own folder, never outputs/benchmark:
+#   source slurm/env.sh; export LB_OUT=$LB_ROOT/outputs/frozen_encoder
+#   bash slurm/submit_runs.sh runs/frozen_encoder.tsv
+run_name: swinunetr_retsam_frozen__idrid__s0
+seed: 0
+output_dir: outputs
+
+data:
+  root: data/raw              # symlink to the data root (slurm/setup_env.sh)
+  manifests: data/manifests   # committed, frozen splits
+  train: [idrid]
+  val: [idrid]
+  lesions: [MA, HE, EX, SE]
+  image_size: 1024
+  crop_to_fov: true
+  clahe: false
+  augment: true
+  max_train_samples: null
+  max_val_samples: null
+  num_workers: 7              # slurm/train.sbatch sets SLURM_CPUS_PER_TASK - 1
+
+model:
+  arch: swinunetr
+  encoder: retsam
+  encoder_weights: weights/retsam/retsam_lesion.pth   # RetSAM encoder only; its decoders in the file are unused
+  params:
+    feature_size: 48
+    freeze_encoder: true      # frozen-encoder ablation
+    grad_checkpointing: true  # recompute the Swin blocks in backward (1024 px)
+
+loss:
+  name: bce_dice
+
+train:
+  epochs: 100
+  batch_size: 4
+  lr: 3.0e-4
+  weight_decay: 1.0e-4
+  encoder_lr_mult: 1.0            # no effect here: the encoder is frozen
+  warmup_epochs: 0
+  amp: true
+  device: auto
+  grad_clip: 1.0
+  log_every: 50
+  resume_save_minutes: 20
+
+# Best checkpoint on every test set: in-domain (Phase 3) and cross-dataset (Phase 4) in one pass.
+evaluate:
+  - {dataset: idrid, splits: [test]}
+  - {dataset: ddr, splits: [test]}
+  - {dataset: fgadr, splits: [test]}
+  - {dataset: diaretdb1, splits: [test]}

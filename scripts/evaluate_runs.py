@@ -20,6 +20,19 @@ Another checkpoint: ``--checkpoint last.pt --eval-dir final_epoch`` scores each 
 validation for those weights. The folder name must not start with ``eval`` (scripts/collect_results.py reads
 every ``eval*`` folder as best-checkpoint results); collect it with ``collect_results.py --eval-dir``.
 
+Degraded test images (docs/QUALITY_ROBUSTNESS_PLAN.md, Part C): ``--degradation all`` (or tags such as
+``blur-s2``; ``none`` = identity check) with ``--degradations-file configs/quality/degradations.json`` writes
+``<dataset>_<split>__<tag>/`` folders. ``--thresholds-from final_epoch`` then gives every condition exactly
+the thresholds of that clean evaluation: the run's own checkpoint thresholds (current metric version) or
+the cache ``<run>/final_epoch/val_thresholds.json`` (older checkpoints). It refuses a run whose cache is
+missing or stale instead of re-selecting.
+
+Result folders are complete only if ``lesionbench.results.folder_status`` says so (all three files,
+consistent rows and histogram IDs, one metric version); incomplete ones are re-evaluated. The threshold cache
+records the checkpoint's epoch, validation AUPR, file size and modification time, and is reused only while
+all of them match. A cache written before these were recorded is reused if its epoch and checkpoint match
+and it is newer than the checkpoint file.
+
 Run it from the repository root (checkpoint configs hold paths relative to it).
 
 Examples:
@@ -29,6 +42,9 @@ Examples:
         --dataset idrid ddr fgadr diaretdb1 --splits test --upgrade-metric --runs 'unet__*'
     python scripts/evaluate_runs.py /scratch/$USER/Retina-Lesion-Segmentation/outputs/benchmark \
         --dataset idrid ddr fgadr diaretdb1 --splits test --checkpoint last.pt --eval-dir final_epoch
+    python scripts/evaluate_runs.py /scratch/$USER/Retina-Lesion-Segmentation/outputs/benchmark \
+        --dataset ddr --runs '*__ddr__*' --checkpoint last.pt --eval-dir degraded \
+        --thresholds-from final_epoch --degradation all --degradations-file configs/quality/degradations.json
 """
 
 from __future__ import annotations
@@ -36,6 +52,7 @@ from __future__ import annotations
 import argparse
 import csv
 import logging
+import math
 import os
 import sys
 from pathlib import Path
@@ -43,6 +60,7 @@ from pathlib import Path
 import torch
 
 from lesionbench.data import Lesion
+from lesionbench.data.degrade import resolve_degradations
 from lesionbench.engine import (
     checkpoint_metric_version,
     evaluate_checkpoint,
@@ -53,6 +71,7 @@ from lesionbench.engine import (
     thresholds_json,
 )
 from lesionbench.metrics import METRIC_VERSION
+from lesionbench.results import folder_status, is_result_folder_name
 
 logger = logging.getLogger("evaluate_runs")
 
@@ -76,19 +95,60 @@ def results_version(folder: Path) -> int | None:
     return int(row.get("metric_version") or 1)
 
 
-def validation_thresholds(run: Path, epoch: int, args: argparse.Namespace) -> dict[Lesion, float]:
+def checkpoint_fingerprint(path: Path, checkpoint: dict) -> dict:
+    """What a cached threshold file must match to belong to this checkpoint file."""
+    stat = path.stat()
+    return {
+        "checkpoint": path.name,
+        "checkpoint_epoch": checkpoint["epoch"],
+        "checkpoint_val_mean_aupr": float(checkpoint.get("val_mean_aupr", math.nan)),
+        "checkpoint_size": stat.st_size,
+        "checkpoint_mtime_ns": stat.st_mtime_ns,
+    }
+
+
+def _same(a, b) -> bool:
+    if isinstance(a, float) and isinstance(b, float) and math.isnan(a) and math.isnan(b):
+        return True
+    return a == b
+
+
+def cache_problem(path: Path, info: dict, fingerprint: dict) -> str | None:
+    """Why the thresholds cached at ``path`` (fields ``info``) do not belong to the checkpoint, or None."""
+    if info.get("metric_version") != METRIC_VERSION:
+        return f"metric version {info.get('metric_version')}"
+    if info.get("checkpoint", "best.pt") != fingerprint["checkpoint"]:
+        return f"written for {info.get('checkpoint', 'best.pt')}"
+    if info.get("checkpoint_epoch") != fingerprint["checkpoint_epoch"]:
+        return f"epoch {info.get('checkpoint_epoch')} != {fingerprint['checkpoint_epoch']}"
+    keys = ("checkpoint_val_mean_aupr", "checkpoint_size", "checkpoint_mtime_ns")
+    if all(k in info for k in keys):
+        changed = [k for k in keys if not _same(info[k], fingerprint[k])]
+        return f"checkpoint changed ({', '.join(changed)})" if changed else None
+    # Written before the file fingerprint was recorded: valid if written after the checkpoint file.
+    if path.stat().st_mtime_ns < fingerprint["checkpoint_mtime_ns"]:
+        return "older than the checkpoint file"
+    return None
+
+
+def cached_thresholds(path: Path, fingerprint: dict) -> tuple[dict[Lesion, float] | None, str]:
+    """The thresholds cached at ``path`` if they belong to the checkpoint, else ``(None, reason)``."""
+    if not path.is_file():
+        return None, "missing"
+    thresholds, info = load_thresholds_json(path)
+    problem = cache_problem(path, info, fingerprint)
+    return (None, problem) if problem else (thresholds, "")
+
+
+def validation_thresholds(run: Path, fingerprint: dict, args: argparse.Namespace) -> dict[Lesion, float]:
     """Thresholds re-selected on the run's validation set, cached in <eval-dir>/val_thresholds.json."""
     path = run / args.eval_dir / VAL_THRESHOLDS
-    if path.is_file():
-        thresholds, info = load_thresholds_json(path)
-        if (
-            info.get("metric_version") == METRIC_VERSION
-            and info.get("checkpoint_epoch") == epoch
-            and info.get("checkpoint", "best.pt") == args.checkpoint
-        ):
-            logger.info("%s: thresholds from %s", run.name, path)
-            return thresholds
-        logger.info("%s: %s is stale (%s); selecting again", run.name, path, info)
+    thresholds, problem = cached_thresholds(path, fingerprint)
+    if thresholds is not None:
+        logger.info("%s: thresholds from %s", run.name, path)
+        return thresholds
+    if problem != "missing":
+        logger.info("%s: %s is stale (%s); selecting again", run.name, path, problem)
     device = resolve_device(args.device or "auto")
     model, config, _ = load_checkpoint(run / args.checkpoint, device)
     thresholds = select_validation_thresholds(model, config, device, num_workers=args.num_workers)
@@ -98,8 +158,7 @@ def validation_thresholds(run: Path, epoch: int, args: argparse.Namespace) -> di
     path.parent.mkdir(parents=True, exist_ok=True)
     text = thresholds_json(
         thresholds,
-        checkpoint=args.checkpoint,
-        checkpoint_epoch=epoch,
+        **fingerprint,
         source="reselected_on_val",
         val_datasets=list(config.data.val),
     )
@@ -129,6 +188,18 @@ def main() -> int:
     parser.add_argument(
         "--eval-dir", default="eval", help="result folder inside each run folder (default eval)"
     )
+    parser.add_argument(
+        "--degradation",
+        nargs="+",
+        default=None,
+        help="degraded images: tags such as blur-s2, 'none' (identity), 'all' (needs --degradations-file)",
+    )
+    parser.add_argument("--degradations-file", type=Path, default=None, help="calibrated severities (JSON)")
+    parser.add_argument(
+        "--thresholds-from",
+        default=None,
+        help="use exactly the thresholds of the evaluation in <run>/DIR (e.g. final_epoch); refuse if stale",
+    )
     parser.add_argument("--device", default=None)
     parser.add_argument("--num-workers", type=int, default=None)
     parser.add_argument("--dry-run", action="store_true")
@@ -139,6 +210,17 @@ def main() -> int:
         parser.error("--eval-dir must not start with 'eval' (collect_results reads every eval* folder)")
     if args.upgrade_metric and args.eval_dir != "eval":
         parser.error("--upgrade-metric only applies to eval/")
+    try:
+        degradations = (
+            resolve_degradations(args.degradation, args.degradations_file) if args.degradation else []
+        )
+    except ValueError as error:
+        parser.error(str(error))
+    if degradations and args.eval_dir in ("eval", "final_epoch"):
+        parser.error("degraded results need their own --eval-dir (e.g. degraded)")
+    if args.thresholds_from and args.thresholds_from == args.eval_dir:
+        parser.error("--thresholds-from must name another evaluation folder")
+    suffixes = [f"__{d.tag}" for d in degradations] or [""]
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S"
     )
@@ -152,7 +234,9 @@ def main() -> int:
         eval_dir = run / args.eval_dir
         old = {}
         if eval_dir.is_dir():
-            for folder in sorted(p for p in eval_dir.iterdir() if p.is_dir()):
+            for folder in sorted(
+                p for p in eval_dir.iterdir() if p.is_dir() and is_result_folder_name(p.name)
+            ):
                 version = results_version(folder)
                 if version is not None and version != METRIC_VERSION:
                     old[folder] = version
@@ -165,13 +249,21 @@ def main() -> int:
             continue
         todo = {}
         for dataset in args.dataset:
-            splits = [
-                s
-                for s in args.splits
-                if args.force
-                or results_version(eval_dir / f"{dataset}_{s}") != METRIC_VERSION
-                or eval_dir / f"{dataset}_{s}" in old
-            ]
+            splits = []
+            for s in args.splits:
+                folders = [eval_dir / f"{dataset}_{s}{suffix}" for suffix in suffixes]
+                needed = args.force or any(folder in old for folder in folders)
+                for folder in folders:
+                    status = folder_status(folder)
+                    if not (status.complete and status.metric_version == METRIC_VERSION):
+                        needed = True
+                        if folder.exists():
+                            reason = status.reason or f"metric version {status.metric_version}"
+                            logger.info(
+                                "%s: %s incomplete (%s); evaluating again", run.name, folder.name, reason
+                            )
+                if needed:
+                    splits.append(s)
             if splits:
                 todo[dataset] = splits
         if not todo and not old:
@@ -190,15 +282,24 @@ def main() -> int:
                 folder.rename(target)
                 logger.info("%s: moved %s (metric version %d) -> %s", run.name, folder.name, version, target)
             checkpoint = torch.load(run / args.checkpoint, map_location="cpu", weights_only=False, mmap=True)
-            epoch, version = checkpoint["epoch"], checkpoint_metric_version(checkpoint)
+            fingerprint = checkpoint_fingerprint(run / args.checkpoint, checkpoint)
+            version = checkpoint_metric_version(checkpoint)
             del checkpoint
             thresholds = None  # current-version checkpoints supply their own
             if version != METRIC_VERSION and todo:
-                thresholds = validation_thresholds(run, epoch, args)
+                if args.thresholds_from:
+                    source = run / args.thresholds_from / VAL_THRESHOLDS
+                    thresholds, problem = cached_thresholds(source, fingerprint)
+                    if thresholds is None:
+                        raise RuntimeError(f"no usable thresholds in {source} ({problem}); not re-selecting")
+                    logger.info("%s: thresholds from %s", run.name, source)
+                else:
+                    thresholds = validation_thresholds(run, fingerprint, args)
             for dataset, splits in todo.items():
                 evaluate_checkpoint(
                     run / args.checkpoint, dataset, splits, out_dir=eval_dir, device=args.device,
                     num_workers=args.num_workers, thresholds=thresholds, threshold_source="reselected_on_val",
+                    degradations=degradations or None,
                 )  # fmt: skip
             evaluated += 1
         except Exception:

@@ -18,6 +18,12 @@ older version go to ``<outputs>/results_metric_v<N>`` unless ``--out`` is given.
 ``--eval-dir NAME`` collects only ``<run>/NAME/`` instead, e.g. the final-epoch results written by
 ``evaluate_runs.py --checkpoint last.pt --eval-dir final_epoch``; its tables go to ``<outputs>/results_NAME``.
 
+Only complete result folders are collected (``lesionbench.results.folder_status``); incomplete ones and
+leftover ``.partial`` folders are skipped and reported. Results on degraded images
+(``<dataset>_<split>__<tag>``, e.g. ``--eval-dir degraded``) carry ``degradation`` and
+``degradation_severity`` columns; rows without them are clean (``none`` / ``0``), and both columns are part
+of every row key and seed group.
+
 Example:
     python scripts/collect_results.py /scratch/$USER/Retina-Lesion-Segmentation/outputs/benchmark \
         --runlist runs/benchmark.tsv
@@ -37,10 +43,19 @@ from collections import defaultdict
 from pathlib import Path
 
 from lesionbench.metrics import METRIC_VERSION
+from lesionbench.results import folder_status, is_result_folder_name
 
 METRICS = ("aupr", "dice", "dice_mean_image", "aupr_mean_image", "iou", "sensitivity", "specificity",
            "roc_auc", "image_auroc")  # fmt: skip
-GROUP = ("model", "train_datasets", "eval_dataset", "eval_split", "lesion")
+GROUP = (
+    "model",
+    "train_datasets",
+    "eval_dataset",
+    "eval_split",
+    "degradation",
+    "degradation_severity",
+    "lesion",
+)
 
 
 def read_csv(path: Path) -> list[dict]:
@@ -74,8 +89,14 @@ def result_folders(run: Path, eval_dir: str | None = None) -> list[Path]:
         folder
         for parent in parents
         if parent.is_dir()
-        for folder in sorted(p for p in parent.iterdir() if p.is_dir())
+        for folder in sorted(p for p in parent.iterdir() if p.is_dir() and is_result_folder_name(p.name))
     ]
+
+
+def with_degradation(row: dict) -> dict:
+    """Clean results have no degradation columns: fill them in as ``none`` / ``0``."""
+    return {**row, "degradation": row.get("degradation") or "none",
+            "degradation_severity": row.get("degradation_severity") or "0"}  # fmt: skip
 
 
 def slurm_states() -> dict[str, str]:
@@ -187,20 +208,34 @@ def main() -> int:
     slurm = slurm_states()
     status = [run_status(args.outputs / name, slurm) for name in sorted(names)]
 
-    summary, per_image, other_versions = [], [], defaultdict(set)
+    summary, per_image, other_versions, incomplete = [], [], defaultdict(set), []
     for name in sorted(names):
-        for folder in result_folders(args.outputs / name, args.eval_dir):
+        run_dir = args.outputs / name
+        parents = [run_dir / args.eval_dir] if args.eval_dir else sorted(run_dir.glob("eval*"))
+        leftovers = [p for parent in parents if parent.is_dir() for p in parent.iterdir()
+                     if p.is_dir() and not is_result_folder_name(p.name)]  # fmt: skip
+        incomplete += [(p, "temporary folder of an interrupted evaluation") for p in leftovers]
+        for folder in result_folders(run_dir, args.eval_dir):
+            state = folder_status(folder)
+            if not state.complete:
+                incomplete.append((folder, state.reason))
+                continue
             rows = read_csv(folder / "summary.csv")
             if not rows:
                 continue
             if row_version(rows[0]) != version:
                 other_versions[row_version(rows[0])].add(name)
                 continue
-            summary += [{"model": model_name(name), **r} for r in rows]
-            per_image += [{"model": model_name(name), **r} for r in read_csv(folder / "per_image.csv")]
+            summary += [with_degradation({"model": model_name(name), **r}) for r in rows]
+            per_image += [
+                with_degradation({"model": model_name(name), **r}) for r in read_csv(folder / "per_image.csv")
+            ]
+    for folder, reason in incomplete:
+        print(f"WARNING: skipped incomplete result folder {folder}: {reason}")
     duplicates = defaultdict(int)
     for row in summary:
-        duplicates[(row["run_name"], row["eval_dataset"], row["eval_split"], row["lesion"])] += 1
+        key = ("run_name", "eval_dataset", "eval_split", "degradation", "degradation_severity", "lesion")
+        duplicates[tuple(row[k] for k in key)] += 1
     clashes = sorted(key for key, n in duplicates.items() if n > 1)
     if clashes:
         print(f"ERROR: {len(clashes)} results appear twice in metric version {version}, e.g. {clashes[0]}")

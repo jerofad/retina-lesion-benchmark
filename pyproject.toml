@@ -24,6 +24,9 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.5"]
 download = ["gdown>=5"]
+retsam = ["monai==1.5.2", "einops>=0.8"]  # lesionbench.models.retsam (MONAI's Swin encoder and blocks)
+# nnU-Net needs an older timm: install it only into its own venv (slurm/env.sh LB_NNUNET_VENV), never here.
+nnunet = ["nnunetv2==2.8.1"]
 
 [tool.setuptools.packages.find]
 include = ["lesionbench*"]

@@ -1,0 +1,143 @@
+{
+  "created": "2026-12-09T04:40:32+02:00",
+  "script": "scripts/calibrate_degradations.py",
+  "repo_commit": "82a64872ae8ad6ca18ecfa218ecb6c4aff30f4c6 (uncommitted changes)",
+  "toolbox_commit": "d7757e28fbf639856b53cfe00019f605af8c1f17",
+  "targets_q": {
+    "mild": 0.6272650510072708,
+    "moderate": 0.5,
+    "severe": 0.25
+  },
+  "target_rule": "mild = 1/3 quantile of q over the IDRiD, DDR and FGADR test images (pooled); moderate 0.5; severe 0.25; per corruption the closest grid value, strictly increasing severity; reached = within 0.075; mild not reached -> fixed fallback ladder",
+  "calibration_images": {
+    "idrid": 50,
+    "ddr": 50,
+    "fgadr": 50
+  },
+  "calibration_splits": {
+    "val": 111,
+    "train": 39
+  },
+  "clean_median_q": 0.7503628924489021,
+  "applied_at": "preprocessed 1024 px image, inside the FOV",
+  "corruptions": {
+    "defocus": {
+      "values": [
+        5,
+        7,
+        15
+      ],
+      "median_q": [
+        0.6493475556373596,
+        0.52460007017944,
+        0.2059104363666847
+      ],
+      "reached": [
+        true,
+        true,
+        true
+      ],
+      "fallback": false,
+      "why_fallback": "",
+      "grid": [
+        3,
+        5,
+        7,
+        9,
+        11,
+        15,
+        19,
+        25
+      ],
+      "grid_median_q": [
+        0.7213114422513172,
+        0.6493475556373596,
+        0.52460007017944,
+        0.40849521402269606,
+        0.32913059011334556,
+        0.2059104363666847,
+        0.1360761602583807,
+        0.0788906727451831
+      ]
+    },
+    "light": {
+      "values": [
+        0.5,
+        0.625,
+        0.75
+      ],
+      "median_q": [
+        0.5826612800359725,
+        0.4628478469327092,
+        0.32514739693142475
+      ],
+      "reached": [
+        true,
+        true,
+        false
+      ],
+      "fallback": false,
+      "why_fallback": "",
+      "grid": [
+        0.125,
+        0.25,
+        0.375,
+        0.5,
+        0.625,
+        0.75,
+        1.0,
+        1.25
+      ],
+      "grid_median_q": [
+        0.7377338707447052,
+        0.7167076372774318,
+        0.6740228578448295,
+        0.5826612800359725,
+        0.4628478469327092,
+        0.32514739693142475,
+        0.10972155015915633,
+        0.029954638020717538
+      ]
+    },
+    "haze": {
+      "values": [
+        0.7,
+        0.6,
+        0.5
+      ],
+      "median_q": [
+        0.6049882039427757,
+        0.47402755729854107,
+        0.311486785300076
+      ],
+      "reached": [
+        true,
+        true,
+        true
+      ],
+      "fallback": false,
+      "why_fallback": "",
+      "grid": [
+        0.9,
+        0.8,
+        0.7,
+        0.6,
+        0.5,
+        0.4,
+        0.3,
+        0.2
+      ],
+      "grid_median_q": [
+        0.72747300863266,
+        0.6954883009195327,
+        0.6049882039427757,
+        0.47402755729854107,
+        0.311486785300076,
+        0.16565128556030684,
+        0.061330444374107174,
+        0.018914363912517728
+      ],
+      "reused_from": "configs/quality/degradations_v1_20261125.json"
+    }
+  }
+}
