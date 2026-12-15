@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import albumentations as A
@@ -31,6 +31,10 @@ class LesionSegmentationDataset(Dataset):
       as negative.
     - ``fov``: bool ``[1, S, S]``, the field of view
     - ``sample_id``: str
+
+    ``degradation`` (test time only, e.g. :class:`lesionbench.data.degrade.Degradation`) is called as
+    ``degradation(image, fov, sample_id)`` on the uint8 image after preprocessing and augmentation, before
+    normalisation. Masks and FOV are not changed.
     """
 
     def __init__(
@@ -42,6 +46,7 @@ class LesionSegmentationDataset(Dataset):
         augmentation: A.BasicTransform | A.BaseCompose | None = None,
         mean: Sequence[float] = IMAGENET_MEAN,
         std: Sequence[float] = IMAGENET_STD,
+        degradation: Callable[[np.ndarray, np.ndarray, str], np.ndarray] | None = None,
     ) -> None:
         if not records:
             raise ValueError("LesionSegmentationDataset needs at least one record")
@@ -52,6 +57,7 @@ class LesionSegmentationDataset(Dataset):
         self.lesions = tuple(lesions)
         self.preprocessor = preprocessor or FundusPreprocessor()
         self.augmentation = augmentation
+        self.degradation = degradation
         self._mean = np.asarray(mean, dtype=np.float32)
         self._std = np.asarray(std, dtype=np.float32)
 
@@ -63,6 +69,8 @@ class LesionSegmentationDataset(Dataset):
         image, masks, fov = self.load_preprocessed(index)
         if self.augmentation is not None:
             image, masks, fov = self._augment(image, masks, fov)
+        if self.degradation is not None:
+            image = self.degradation(image, fov, record.sample_id)
 
         normalised = (image.astype(np.float32) / 255.0 - self._mean) / self._std
         return {

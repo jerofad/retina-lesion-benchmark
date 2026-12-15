@@ -20,6 +20,11 @@ Encoders and how their features reach the five skip levels:
   (all stride 16) are brought to strides 2/4/8 with transposed-conv blocks (x8, x4, x2); the last block
   is the stride-16 skip and, max-pooled, the stride-32 bottleneck.
 - **CNN** (smp encoder names, e.g. ``resnet50`` with FLAIR weights): stages at strides 2/4/8/16/32.
+- **RetSAM** (``encoder: retsam``, weights ``weights/retsam/retsam_lesion.pth``): RetSAM's MONAI Swin
+  (patch 4, widths 128/256/512/1024), wired like the timm Swin: the four stage outputs before patch merging
+  (strides 4/8/16/32), each layer-normalised as RetSAM's own decoders read them, and the stride-2 skip from
+  the full-resolution block. The patch merging after the last stage (stride 64) is removed. The input is
+  converted to RetSAM's statistics for the encoder only (lesionbench/models/retsam.py).
 
 The decoder is the same for every encoder, so foundation models can be compared on equal terms.
 
@@ -27,13 +32,14 @@ Config::
 
     model:
       arch: swinunetr
-      encoder: retfound          # tu-swin_tiny_patch4_window7_224 | retfound | medsam | timm:<vit> | resnet50
+      encoder: retfound          # tu-swin_tiny_patch4_window7_224 | retfound | medsam | timm:<vit>
+                                 # | resnet50 | retsam
       encoder_weights: weights/retfound/RETFound_cfp_weights.pth   # or imagenet / null
       params:
         feature_size: 48
         freeze_encoder: false
         layer_decay: null          # ViT encoders only
-        grad_checkpointing: false  # ViT and timm encoders
+        grad_checkpointing: false  # ViT, timm and RetSAM encoders
         input_norm: null           # CNN/timm only: imagenet | unit (ViT backbones fix their own)
         weights_prefix: null       # CNN local checkpoints only, e.g. vision_model.model. (FLAIR)
 """
@@ -50,6 +56,13 @@ from torch import nn
 
 from lesionbench.models.common import freeze_module, looks_like_path, split_params, to_unit_range
 from lesionbench.models.registry import BuildContext, ModelConfig, register
+from lesionbench.models.retsam import (
+    STAGE_CHANNELS,
+    load_retsam_encoder,
+    retsam_input,
+    retsam_stage_features,
+    retsam_swin,
+)
 from lesionbench.models.smp_models import load_encoder_weights, needs_img_size
 from lesionbench.models.vit_seg import (
     create_vit_backbone,
@@ -169,7 +182,8 @@ class SwinUNETRDecoder(nn.Module):
 class SwinUNETR(nn.Module):
     """``encoder`` + adapter to five skip levels + :class:`SwinUNETRDecoder`.
 
-    ``kind`` is ``vit`` (timm ViT), ``timm`` (timm hierarchical, ``features_only``) or ``cnn`` (smp encoder).
+    ``kind`` is ``vit`` (timm ViT), ``timm`` (timm hierarchical, ``features_only``), ``cnn`` (smp encoder)
+    or ``retsam`` (RetSAM's MONAI Swin without its last patch merging).
     """
 
     def __init__(
@@ -207,6 +221,8 @@ class SwinUNETR(nn.Module):
                 channels = list(self.timm_channels)
             else:
                 raise ValueError(f"timm encoder strides {reductions} are not 4..32 or 2..32")
+        elif kind == "retsam":
+            channels = [None, *STAGE_CHANNELS]
         elif kind == "cnn":
             channels = list(encoder.out_channels[1:])
             if len(channels) != 5:
@@ -223,6 +239,8 @@ class SwinUNETR(nn.Module):
             )
             ups = [adapter(h) for adapter, h in zip(self.adapter, hidden[:3], strict=True)]
             return [*ups, hidden[3], self.pool(hidden[3])]
+        if self.kind == "retsam":
+            return [None, *retsam_stage_features(self.encoder, retsam_input(x))]
         if self.kind == "timm":
             features = [_to_nchw(f, c) for f, c in zip(self.encoder(x), self.timm_channels, strict=True)]
             return [None, *features] if len(features) == 4 else features
@@ -272,6 +290,16 @@ def build_swinunetr(config: ModelConfig, context: BuildContext) -> nn.Module:
         kind, input_norm = "vit", spec.input_norm
         if own["grad_checkpointing"]:
             enable_block_checkpointing(encoder.blocks)
+    elif config.encoder == "retsam":
+        if own["input_norm"] is not None or own["weights_prefix"] is not None:
+            raise ValueError("input_norm / weights_prefix are fixed for the RetSAM encoder")
+        if weights is not None and not local_file:
+            raise ValueError(f"encoder retsam takes encoder_weights as a local file or null, got {weights!r}")
+        encoder = retsam_swin(grad_checkpointing=own["grad_checkpointing"])
+        encoder.layers4[0].downsample = None  # stride 64: beyond the decoder's deepest level
+        if weights is not None:
+            load_retsam_encoder(encoder, Path(weights))
+        kind, input_norm = "retsam", "imagenet"  # converted to RetSAM's statistics inside encode()
     elif config.encoder.startswith("tu-"):
         if local_file or own["weights_prefix"] is not None:
             raise ValueError("timm (tu-) encoders take encoder_weights 'imagenet' or null, not a local file")
@@ -284,7 +312,7 @@ def build_swinunetr(config: ModelConfig, context: BuildContext) -> nn.Module:
             encoder.set_grad_checkpointing(True)
     else:
         if own["grad_checkpointing"]:
-            raise ValueError("grad_checkpointing is supported for ViT and timm encoders only")
+            raise ValueError("grad_checkpointing is supported for ViT, timm and RetSAM encoders only")
         # Only a config error when weights are actually loaded: a checkpoint skeleton (pretrained=False)
         # keeps the training config's weights_prefix but loads no encoder file.
         if context.pretrained and own["weights_prefix"] is not None and not local_file:

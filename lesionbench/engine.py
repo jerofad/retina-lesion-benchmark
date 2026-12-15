@@ -18,6 +18,11 @@ Run directory layout (``<output_dir>/<run_name>/``)::
     eval/<dataset>_<split>/per_image.csv   one row per image x lesion (tidy)
     eval/<dataset>_<split>/summary.csv     one row per lesion
     eval/<dataset>_<split>/histograms.npz  per-image logit histograms (for bootstrap etc.)
+    <eval-dir>/<dataset>_<split>__<degradation>/  the same, on synthetically degraded test images
+                       (evaluate_checkpoint(degradations=...); lesionbench/data/degrade.py)
+
+Each result folder is written into ``<name>.partial/`` and swapped in only when complete
+(lesionbench/results.py), so an interrupted evaluation never leaves a half-written folder behind.
     eval/val_thresholds.json  thresholds re-selected on validation for a checkpoint that predates the
                        current metric version (written by scripts/evaluate_runs.py --upgrade-metric)
     DONE               written once training and every evaluation target have finished
@@ -60,9 +65,11 @@ from lesionbench.data import (
     build_train_augmentation,
     load_records,
 )
+from lesionbench.data.degrade import NONE, Degradation
 from lesionbench.losses import build_loss
 from lesionbench.metrics import METRIC_VERSION, HistogramStore, probability
 from lesionbench.models import build_model, param_groups
+from lesionbench.results import start_partial, swap_in
 
 logger = logging.getLogger("lesionbench")
 
@@ -91,6 +98,7 @@ def build_dataset(
     splits: Sequence[str],
     augment: bool,
     max_samples: int | None = None,
+    degradation: Degradation | None = None,
 ) -> Subset | LesionSegmentationDataset:
     data = config.data
     records = load_records(data.manifests, datasets, splits)
@@ -102,6 +110,7 @@ def build_dataset(
         lesions=data.lesion_tuple,
         preprocessor=FundusPreprocessor(size=data.image_size, crop_to_fov=data.crop_to_fov, clahe=data.clahe),
         augmentation=build_train_augmentation() if augment else None,
+        degradation=degradation,
     )
     if max_samples is not None and max_samples < len(dataset):
         # Fixed subset that depends only on the seed, so smoke runs are reproducible.
@@ -659,12 +668,18 @@ def evaluate_checkpoint(
     manifests: str | None = None,
     thresholds: Mapping[Lesion, float] | None = None,
     threshold_source: str = "given",
+    degradations: Sequence[Degradation] | None = None,
 ) -> list[Path]:
     """Evaluate a checkpoint on each split of ``dataset``; returns the output folders.
 
     Thresholds are logits: ``thresholds`` when given (labelled ``threshold_source`` in the results),
     otherwise the checkpoint's own. A checkpoint that predates the current metric version holds probability
     thresholds picked on the old grid; they cannot be used, so they are re-selected on its validation set.
+
+    ``degradations``: evaluate each split once per degradation instead of once clean, into
+    ``<dataset>_<split>__<tag>`` (``tag`` e.g. ``blur-s2``; ``none`` = identity), with the same thresholds and
+    the model loaded once. Their rows carry ``degradation``, ``degradation_severity`` and
+    ``degradation_value`` columns; clean results have none.
     """
     checkpoint_path = Path(checkpoint_path)
     torch_device = resolve_device(device or "auto")
@@ -710,9 +725,12 @@ def evaluate_checkpoint(
     }
 
     written = []
-    for split in splits:
+    conditions: list[Degradation | None] = list(degradations) if degradations else [None]
+    for split, degradation in ((s, d) for s in splits for d in conditions):
         start = time.time()
-        data = build_dataset(config, [dataset], [split], augment=False, max_samples=max_samples)
+        data = build_dataset(
+            config, [dataset], [split], augment=False, max_samples=max_samples, degradation=degradation
+        )
         loader = _loader(
             data,
             batch_size or config.train.batch_size,
@@ -721,14 +739,22 @@ def evaluate_checkpoint(
             config.seed,
         )
         store, _ = run_inference(model, loader, lesions, torch_device, config.train.amp)
-        folder = out_root / f"{dataset}_{split}"
-        folder.mkdir(parents=True, exist_ok=True)
-        store.save(folder / "histograms.npz")
+        name = f"{dataset}_{split}" + (f"__{degradation.tag}" if degradation is not None else "")
+        folder = out_root / name
+        partial = start_partial(folder)
+        store.save(partial / "histograms.npz")
         split_meta = {**meta, "eval_split": split}
-        _write_csv(folder / "per_image.csv", [{**split_meta, **r} for r in store.per_image_rows(thresholds)])
+        if degradation is not None:
+            split_meta |= {
+                "degradation": degradation.name,
+                "degradation_severity": degradation.severity,
+                "degradation_value": degradation.value if degradation.name != NONE else "",
+            }
+        _write_csv(partial / "per_image.csv", [{**split_meta, **r} for r in store.per_image_rows(thresholds)])
         summary = store.summary_rows(thresholds)
-        _write_csv(folder / "summary.csv", [{**split_meta, **r} for r in summary])
-        logger.info("eval %s/%s: %d images in %.0fs -> %s", dataset, split, len(store), time.time() - start, folder)
+        _write_csv(partial / "summary.csv", [{**split_meta, **r} for r in summary])
+        swap_in(partial, folder)
+        logger.info("eval %s: %d images in %.0fs -> %s", name, len(store), time.time() - start, folder)
         for r in summary:
             logger.info(
                 "  %-2s aupr %.3f dice %.3f (mean/img %.3f) roc_auc %.3f img_auroc %.3f "
