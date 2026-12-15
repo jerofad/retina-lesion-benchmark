@@ -204,19 +204,18 @@ resumes from `last.pt` when its command is run again.
 ## Evaluation
 
 After training, `train.py` evaluates `best.pt` on the test splits of IDRiD, DDR, FGADR and DIARETDB1 (those on
-disk) into `<run>/eval/<dataset>_test/`. The reported results use the **final-epoch weights** (`last.pt`,
-epoch 100), with thresholds selected again on the validation split for those weights, on all six test sets:
+disk) into `<run>/eval/<dataset>_test/`:
 
 ```bash
 TESTS="idrid ddr fgadr diaretdb1 eophtha maples"
 for m in $BENCHMARK; do
-  python scripts/evaluate_runs.py outputs/benchmark --runs "${m}__*" --checkpoint last.pt --eval-dir final_epoch \
+  python scripts/evaluate_runs.py outputs/benchmark --runs "${m}__*" --checkpoint best.pt --eval-dir final_epoch \
       --dataset $TESTS --splits test
 done
-python scripts/evaluate_runs.py outputs/frozen_encoder --checkpoint last.pt --eval-dir final_epoch \
+python scripts/evaluate_runs.py outputs/frozen_encoder --checkpoint best.pt --eval-dir final_epoch \
     --dataset $TESTS --splits test
 for m in $POOLED; do
-  python scripts/evaluate_runs.py outputs/combined --runs "${m}__*" --checkpoint last.pt --eval-dir final_epoch \
+  python scripts/evaluate_runs.py outputs/combined --runs "${m}__*" --checkpoint best.pt --eval-dir final_epoch \
       --dataset $TESTS --splits test
 done
 
